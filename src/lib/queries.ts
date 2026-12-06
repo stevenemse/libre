@@ -869,7 +869,9 @@ export function useContributeGoal(userId: string | undefined) {
         // la dette et la progression de l'objectif.
         goal_id: id,
         debt_id: debtId,
-        occurred_on: new Date().toISOString().slice(0, 10),
+        // Date locale, comme les autres saisies : une contribution à minuit ne
+        // doit pas tomber la veille et sortir de la quête du jour.
+        occurred_on: todayISO(),
         note: debtId ? `Remboursement : ${goal?.name ?? 'dette'}` : `Versement : ${goal?.name ?? 'objectif'}`,
         recurrence: 'none',
         parent_tx_id: null,

@@ -22,18 +22,18 @@ export const TOUR_STEPS: TourStep[] = [
     body: "Quelques secondes pour repérer l'essentiel. Tu pourras revoir ce guide depuis les paramètres, quand tu veux.",
   },
   {
-    id: 'next-action',
-    route: '/',
-    target: '[data-tour="next-action"]',
-    title: 'Ton parcours',
-    body: 'Ton niveau, ta série et la quête du jour. Chaque action réelle fait avancer ton parcours, et les jalons financiers débloquent les rangs suivants.',
-  },
-  {
     id: 'month-card',
     route: '/',
     target: '[data-tour="month-card"]',
     title: "L'épargne du mois",
     body: 'Revenus moins besoins courants, et ton taux face à l’objectif que tu as fixé. C’est ton chiffre de référence, recalculé à chaque saisie.',
+  },
+  {
+    id: 'next-action',
+    route: '/',
+    target: '[data-tour="next-action"]',
+    title: 'Ton parcours',
+    body: 'Ton niveau, ta série et la quête du jour. Chaque action réelle fait avancer ton parcours, et les jalons financiers débloquent les rangs suivants.',
   },
   {
     id: 'weekly',

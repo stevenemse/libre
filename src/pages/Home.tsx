@@ -224,8 +224,6 @@ export default function Home() {
         </button>
       </header>
 
-      <GameCard stats={game} userId={userId} onAddTransaction={() => openTx('expense')} />
-
       <div className="grid gap-4 lg:grid-cols-3">
         {/* Carte vedette */}
         <section
@@ -388,6 +386,10 @@ export default function Home() {
           </Link>
         </section>
       </div>
+
+      {/* Le parcours vient après l'argent réel : l'épargne et le fonds d'urgence
+          d'abord, la progression ensuite. */}
+      <GameCard stats={game} userId={userId} onAddTransaction={() => openTx('expense')} />
 
       <DebtBossCard bosses={game.debtBosses} currency={currency} />
 

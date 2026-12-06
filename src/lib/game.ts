@@ -13,6 +13,7 @@ import type {
   Challenge,
   Debt,
   Goal,
+  SavingsMovement,
   TipProgress,
   Transaction,
   UserChallenge,
@@ -40,6 +41,8 @@ export interface GameInput {
   coverage: number;
   monthlyNeeds: number;
   tipsCount: number;
+  /** Mouvements du pot d'épargne (mises de côté et reprises). */
+  savings?: SavingsMovement[];
 }
 
 export interface GameLevel {
@@ -179,6 +182,13 @@ function activityDates(input: GameInput): Set<string> {
       const started = dateOf(challenge.started_on);
       if (started) dates.add(started);
     }
+  }
+  // Mettre de côté est une vraie action : elle compte pour la série et l'XP,
+  // même sans transaction ce jour-là. Une reprise, elle, ne récompense pas.
+  for (const movement of input.savings ?? []) {
+    if (movement.kind !== 'set_aside') continue;
+    const day = dateOf(movement.occurred_on);
+    if (day) dates.add(day);
   }
   return dates;
 }
@@ -344,6 +354,9 @@ function buildQuest(
   const transactionToday = input.transactions.some(
     (tx) => dateOf(tx.occurred_on) === today
   );
+  const savingToday = (input.savings ?? []).some(
+    (movement) => movement.kind === 'set_aside' && dateOf(movement.occurred_on) === today
+  );
   const tipToday = input.progress.some((tip) => dateOf(tip.read_at) === today);
   const checkInToday = input.userChallenges.some(
     (challenge) => dateOf(challenge.last_check_in) === today
@@ -368,7 +381,9 @@ function buildQuest(
   );
   const goal = input.goals.find((item) => !item.archived);
 
-  if (!transactionToday) {
+  // Un versement d'épargne compte comme l'action du jour : on ne redemande pas
+  // une transaction à quelqu'un qui vient déjà de mettre de l'argent de côté.
+  if (!transactionToday && !savingToday) {
     return {
       key: 'transaction',
       title: 'Enregistre une transaction',
@@ -534,6 +549,7 @@ export function gameStatsForWorkspace(data: Workspace, today = todayISO()): Game
       coverage,
       monthlyNeeds,
       tipsCount: data.tips.length,
+      savings: data.savings,
     },
     today
   );

@@ -5,6 +5,7 @@ import type {
   Challenge,
   Debt,
   Goal,
+  SavingsMovement,
   TipProgress,
   Transaction,
   UserChallenge,
@@ -96,7 +97,19 @@ const userChallenge = (patch: Partial<UserChallenge> = {}): UserChallenge => ({
   ...patch,
 });
 
+const saving = (patch: Partial<SavingsMovement> = {}): SavingsMovement => ({
+  id: `saving-${++seq}`,
+  user_id: 'user-1',
+  kind: 'set_aside',
+  amount: 10_000,
+  occurred_on: '2026-05-10',
+  note: null,
+  created_at: '',
+  ...patch,
+});
+
 const input = (patch: Partial<GameInput> = {}): GameInput => ({
+  savings: [],
   transactions: [],
   progress: [],
   userChallenges: [],
@@ -233,6 +246,38 @@ describe('quête du jour', () => {
 
     expect(stats.quest.key).toBe('challenge');
     expect(stats.quest.title).toContain('Sept jours');
+  });
+
+  it('compte une mise de côté comme action du jour', () => {
+    const stats = gameStats(
+      input({ savings: [saving({ occurred_on: '2026-05-10' })] }),
+      '2026-05-10'
+    );
+
+    expect(stats.quest.key).not.toBe('transaction');
+    expect(stats.streak).toBe(1);
+    expect(stats.xp).toBeGreaterThanOrEqual(20);
+  });
+
+  it('ne récompense pas une reprise sur le pot', () => {
+    const stats = gameStats(
+      input({
+        savings: [saving({ kind: 'withdraw', occurred_on: '2026-05-10' })],
+      }),
+      '2026-05-10'
+    );
+
+    expect(stats.quest.key).toBe('transaction');
+    expect(stats.streak).toBe(0);
+  });
+
+  it('ne compte pas une mise de côté d’hier comme action du jour', () => {
+    const stats = gameStats(
+      input({ savings: [saving({ occurred_on: '2026-05-09' })] }),
+      '2026-05-10'
+    );
+
+    expect(stats.quest.key).toBe('transaction');
   });
 
   it('propose le boss de dette quand le check-in est déjà fait', () => {
