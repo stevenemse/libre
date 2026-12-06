@@ -320,7 +320,11 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="mt-6 grid grid-cols-2 gap-3">
+          <div
+            className={`mt-6 grid gap-3 ${
+              derived.debtPayments > 0 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
             <div className="rounded-2xl bg-ink/8 p-3">
               <p className="text-[12px] font-medium text-ink/75">Revenus</p>
               <p className="num mt-0.5 text-[16px] font-semibold">
@@ -336,9 +340,9 @@ export default function Home() {
               </p>
             </div>
             {derived.debtPayments > 0 ? (
-              <div className="rounded-2xl bg-ink/8 p-3">
+              <div className="col-span-2 flex items-center justify-between gap-2 rounded-2xl bg-ink/8 p-3 sm:col-span-1 sm:block">
                 <p className="text-[12px] font-medium text-ink/75">Remboursements</p>
-                <p className="num mt-0.5 text-[16px] font-semibold">
+                <p className="num text-[16px] font-semibold sm:mt-0.5">
                   {formatAmount(derived.debtPayments, currency)}{' '}
                   <span className="text-[12px] font-medium text-ink/75">
                     {currencyLabel(currency)}

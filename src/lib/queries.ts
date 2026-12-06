@@ -743,6 +743,39 @@ export function useDeleteSaving(userId: string | undefined) {
   });
 }
 
+export type SavingsTransfer = {
+  targetKind: 'emergency' | 'goal';
+  targetId: string | null;
+  amount: number;
+  occurredOn: string;
+};
+
+/** Transfert atomique pot libre → fonds d'urgence ou objectif (RPC). */
+export function moveSavingsMutationOptions(userId: string | undefined) {
+  return {
+    mutationFn: async ({ targetKind, targetId, amount, occurredOn }: SavingsTransfer) => {
+      if (!userId) throw new Error('Session expirée');
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide');
+      if (targetKind === 'goal' && !targetId) throw new Error('Choisis un objectif');
+      const { error } = await supabase.rpc('move_savings', {
+        p_target_kind: targetKind,
+        p_target_id: targetKind === 'goal' ? targetId : null,
+        p_amount: amount,
+        p_occurred_on: occurredOn,
+      });
+      if (error) throw new Error(error.message);
+    },
+  };
+}
+
+export function useMoveSavings(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    ...moveSavingsMutationOptions(userId),
+    onSuccess: () => invalidate(userId),
+  });
+}
+
 export function useDeleteAsset(userId: string | undefined) {
   const invalidate = useInvalidate();
   return useMutation({

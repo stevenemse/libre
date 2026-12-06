@@ -18,6 +18,7 @@ import {
   monthlySummaries,
   monthlyCashflow,
   savingsLedger,
+  savingsTotal,
   monthsToCoverNeeds,
   monthsToEmergencyFund,
   monthsToFreedom,
@@ -559,6 +560,14 @@ describe('coût du crédit et ordre de remboursement', () => {
   it('signale un mois où les dépenses et dettes dépassent les revenus', () => {
     expect(monthlyCashflow(100_000, 80_000, 30_000)).toBe(-10_000);
     expect(monthlyCashflow(100_000, 60_000, 20_000)).toBe(20_000);
+  });
+
+  it('additionne le pot libre, le fonds d’urgence et les objectifs en cours', () => {
+    const goals = [
+      { current_amount: 30_000, archived: false },
+      { current_amount: 99_000, archived: true },
+    ];
+    expect(savingsTotal(50_000, 120_000, goals)).toBe(200_000);
   });
 
   it('calcule la durée et les intérêts d’un crédit amortissable', () => {

@@ -20,6 +20,7 @@ import {
   useDeleteGoal,
   useDeleteSaving,
   useDeleteTransaction,
+  useMoveSavings,
   useRepayDebt,
   useRestoreTransaction,
   useSaveDebt,
@@ -56,6 +57,7 @@ import {
   receivableTotal,
   savingsRate,
   savingsLedger,
+  savingsTotal,
   shortMonthLabel,
 } from '../lib/calc';
 import { categoryIcon } from '../lib/icons';
@@ -235,6 +237,7 @@ export default function Save() {
   const repayDebt = useRepayDebt(userId);
   const addSavings = useAddSavings(userId);
   const deleteSaving = useDeleteSaving(userId);
+  const moveSavings = useMoveSavings(userId);
   const [goalOpen, setGoalOpen] = useState(false);
   const [goalName, setGoalName] = useState('');
   const [goalTarget, setGoalTarget] = useState('');
@@ -271,6 +274,11 @@ export default function Save() {
   const [savingDate, setSavingDate] = useState(todayISO());
   const [savingNote, setSavingNote] = useState('');
   const [savingError, setSavingError] = useState<string | null>(null);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferTarget, setTransferTarget] = useState('emergency');
+  const [transferAmount, setTransferAmount] = useState('');
+  const [transferDate, setTransferDate] = useState(todayISO());
+  const [transferError, setTransferError] = useState<string | null>(null);
 
   const counterparties = useMemo(
     () => debtCounterparties(data?.debts ?? [], debtDirection),
@@ -350,6 +358,9 @@ export default function Save() {
       savingsPot: ledger.pot,
       savingsMonthNet: ledger.monthNet,
       savingsRecent: (data.savings ?? []).slice(0, 6),
+      emergencySaved: num(data.emergency.amount_saved),
+      goalsSaved: data.goals.reduce((sum, goal) => sum + num(goal.current_amount), 0),
+      savingsTotal: savingsTotal(ledger.pot, data.emergency.amount_saved, data.goals),
       netAssets: netWorth(assetsValue, data.debts),
       netWorthHistory: netWorthHistory(data.transactions, data.debts, assetsValue),
     };
@@ -521,6 +532,34 @@ export default function Save() {
     }
   };
 
+  const submitTransfer = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setTransferError(null);
+    const amount = parseAmount(transferAmount);
+    if (amount <= 0) {
+      setTransferError('Saisis un montant supérieur à zéro.');
+      return;
+    }
+    if (amount > derived.savingsPot) {
+      setTransferError(
+        `Ton pot libre est de ${formatAmount(derived.savingsPot, currency)}.`
+      );
+      return;
+    }
+    try {
+      await moveSavings.mutateAsync({
+        targetKind: transferTarget === 'emergency' ? 'emergency' : 'goal',
+        targetId: transferTarget === 'emergency' ? null : transferTarget,
+        amount,
+        occurredOn: transferDate || todayISO(),
+      });
+      setTransferOpen(false);
+      setTransferAmount('');
+    } catch (err) {
+      setTransferError(err instanceof Error ? err.message : 'Transfert impossible.');
+    }
+  };
+
   const submitFund = async (event: React.FormEvent) => {
     event.preventDefault();
     setFundError(null);
@@ -641,20 +680,20 @@ export default function Save() {
       <section className="card p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="label">Épargne mise de côté</p>
+            <p className="label">Ton épargne</p>
             <p className="num mt-2 text-[30px] font-semibold leading-none">
-              {formatAmount(derived.savingsPot, currency)}
+              {formatAmount(derived.savingsTotal, currency)}
               <span className="ml-2 text-[13px] font-medium text-mist">
                 {currencyLabel(currency)}
               </span>
             </p>
             <p className="mt-1 text-[12px] text-mist">
               {derived.savingsMonthNet === 0
-                ? 'Aucun mouvement ce mois'
+                ? 'Aucun versement ce mois'
                 : `${derived.savingsMonthNet > 0 ? '+' : '−'}${formatAmount(
                     Math.abs(derived.savingsMonthNet),
                     currency
-                  )} ce mois`}
+                  )} mis de côté ce mois`}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -673,24 +712,83 @@ export default function Save() {
               <Plus size={15} strokeWidth={2} /> Mettre de côté
             </button>
             {derived.savingsPot > 0 ? (
-              <button
-                type="button"
-                className="btn btn-secondary h-11 text-[13px]"
-                onClick={() => {
-                  setSavingKind('withdraw');
-                  setSavingAmount(
-                    cashflow < 0 ? String(Math.min(-cashflow, derived.savingsPot)) : ''
-                  );
-                  setSavingNote('');
-                  setSavingDate(todayISO());
-                  setSavingError(null);
-                  setSavingOpen(true);
-                }}
-              >
-                Reprendre
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary h-11 text-[13px]"
+                  onClick={() => {
+                    setTransferTarget('emergency');
+                    setTransferAmount('');
+                    setTransferDate(todayISO());
+                    setTransferError(null);
+                    setTransferOpen(true);
+                  }}
+                >
+                  Transférer
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary h-11 text-[13px]"
+                  onClick={() => {
+                    setSavingKind('withdraw');
+                    setSavingAmount(
+                      cashflow < 0 ? String(Math.min(-cashflow, derived.savingsPot)) : ''
+                    );
+                    setSavingNote('');
+                    setSavingDate(todayISO());
+                    setSavingError(null);
+                    setSavingOpen(true);
+                  }}
+                >
+                  Reprendre
+                </button>
+              </>
             ) : null}
           </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="flex h-2 overflow-hidden rounded-full bg-ink/10">
+            {[
+              { key: 'pot', value: derived.savingsPot, className: 'bg-lime' },
+              { key: 'emergency', value: derived.emergencySaved, className: 'bg-ink/60' },
+              { key: 'goals', value: derived.goalsSaved, className: 'bg-coral' },
+            ].map((part) => (
+              <div
+                key={part.key}
+                className={part.className}
+                style={{
+                  width:
+                    derived.savingsTotal > 0
+                      ? `${(part.value / derived.savingsTotal) * 100}%`
+                      : '0%',
+                }}
+              />
+            ))}
+          </div>
+          <ul className="mt-3 space-y-1.5 text-[13px]">
+            <li className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-lime" aria-hidden="true" />
+              <span className="flex-1 text-mist">Pot libre</span>
+              <span className="num font-medium">
+                {formatAmount(derived.savingsPot, currency)}
+              </span>
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-ink/60" aria-hidden="true" />
+              <span className="flex-1 text-mist">Fonds d’urgence</span>
+              <span className="num font-medium">
+                {formatAmount(derived.emergencySaved, currency)}
+              </span>
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-coral" aria-hidden="true" />
+              <span className="flex-1 text-mist">Objectifs</span>
+              <span className="num font-medium">
+                {formatAmount(derived.goalsSaved, currency)}
+              </span>
+            </li>
+          </ul>
         </div>
 
         {cashflow < 0 ? (
@@ -728,14 +826,16 @@ export default function Save() {
                   {movement.kind === 'withdraw' ? '−' : '+'}
                   {formatAmount(num(movement.amount), currency)}
                 </span>
-                <button
-                  type="button"
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-mist transition-colors hover:bg-coral/10 hover:text-coral-text"
-                  aria-label={`Supprimer le mouvement du ${formatDate(movement.occurred_on)}`}
-                  onClick={() => deleteSaving.mutate(movement.id)}
-                >
-                  <Trash2 size={15} strokeWidth={1.75} />
-                </button>
+                {movement.target_kind ? null : (
+                  <button
+                    type="button"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-mist transition-colors hover:bg-coral/10 hover:text-coral-text"
+                    aria-label={`Supprimer le mouvement du ${formatDate(movement.occurred_on)}`}
+                    onClick={() => deleteSaving.mutate(movement.id)}
+                  >
+                    <Trash2 size={15} strokeWidth={1.75} />
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -747,9 +847,9 @@ export default function Save() {
         )}
 
         <p className="mt-4 border-t border-line pt-3 text-[12px] leading-relaxed text-mist">
-          Ton fonds d'urgence ({formatAmount(num(data.emergency.amount_saved), currency)}) reste un
-          compartiment réservé, suivi à part : il n'entre pas dans ce pot, pour ne pas compter deux
-          fois la même épargne.
+          Tout cet argent est à toi : le pot libre sert aux imprévus du quotidien, le fonds d’urgence
+          aux coups durs, les objectifs à un projet précis. Un transfert déplace l’argent d’un
+          compartiment à l’autre sans le dupliquer, et reste inscrit dans l’historique.
         </p>
       </section>
 
@@ -1692,6 +1792,71 @@ export default function Save() {
               : savingKind === 'withdraw'
                 ? "Reprendre de l'épargne"
                 : 'Mettre de côté'}
+          </button>
+        </form>
+      </Sheet>
+
+      <Sheet
+        open={transferOpen}
+        onClose={() => setTransferOpen(false)}
+        title="Transférer de l'épargne"
+        subtitle={`Pot libre : ${formatAmount(derived.savingsPot, currency)}`}
+      >
+        <form onSubmit={submitTransfer} className="space-y-4">
+          <div>
+            <label htmlFor="transfer-amount" className="field-label">
+              Montant
+            </label>
+            <input
+              id="transfer-amount"
+              className="field h-16 text-[24px] font-semibold"
+              inputMode="decimal"
+              value={transferAmount}
+              onChange={(event) => {
+                setTransferAmount(event.target.value);
+                setTransferError(null);
+              }}
+              placeholder="0"
+            />
+          </div>
+          <div>
+            <label htmlFor="transfer-target" className="field-label">
+              Vers
+            </label>
+            <select
+              id="transfer-target"
+              className="field"
+              value={transferTarget}
+              onChange={(event) => setTransferTarget(event.target.value)}
+            >
+              <option value="emergency">Fonds d’urgence (réserve)</option>
+              {data.goals.map((goal) => (
+                <option key={goal.id} value={goal.id}>
+                  Objectif · {goal.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="transfer-date" className="field-label">
+              Date
+            </label>
+            <input
+              id="transfer-date"
+              type="date"
+              className="field"
+              value={transferDate}
+              max={todayISO()}
+              onChange={(event) => setTransferDate(event.target.value)}
+            />
+          </div>
+          <FieldError>{transferError}</FieldError>
+          <button
+            type="submit"
+            className="btn btn-primary w-full"
+            disabled={moveSavings.isPending}
+          >
+            {moveSavings.isPending ? 'Transfert…' : 'Transférer'}
           </button>
         </form>
       </Sheet>

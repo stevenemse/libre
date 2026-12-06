@@ -124,6 +124,8 @@ export interface SavingsMovement {
   amount: number;
   occurred_on: string;
   note: string | null;
+  target_kind?: 'emergency' | 'goal' | null;
+  target_id?: string | null;
   created_at: string;
 }
 

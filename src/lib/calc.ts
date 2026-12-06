@@ -1,6 +1,7 @@
 import type {
   Allocation,
   Debt,
+  Goal,
   MonthSummary,
   NeedsBreakdown,
   NextAction,
@@ -391,6 +392,19 @@ export function savingsLedger(movements: SavingsMovement[], now = new Date()): S
 /** Reste du mois : négatif quand les dépenses dépassent les revenus. */
 export function monthlyCashflow(income: number, spent: number, debtPayments: number): number {
   return round2(num(income) - num(spent) - num(debtPayments));
+}
+
+/** Épargne totale : pot libre + fonds d'urgence + objectifs en cours. */
+export function savingsTotal(
+  pot: number,
+  emergency: number,
+  goals: Pick<Goal, 'current_amount' | 'archived'>[]
+): number {
+  const goalsSaved = goals.reduce(
+    (sum, goal) => sum + (goal.archived ? 0 : num(goal.current_amount)),
+    0
+  );
+  return round2(num(pot) + num(emergency) + goalsSaved);
 }
 
 export const monthLabel = (key: string): string => {
