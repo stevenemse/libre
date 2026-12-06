@@ -5,6 +5,7 @@ import type {
   NeedsBreakdown,
   NextAction,
   RecurringNeed,
+  SavingsMovement,
   Transaction,
   WeeklyReview,
 } from './types';
@@ -286,14 +287,21 @@ export function monthlySummaries(
   // On enregistre d'abord les montants réellement saisis, mois par mois.
   const recorded = new Map<
     string,
-    { income: number; needs: number; wants: number; savingsOut: number; debt: number }
+    {
+      income: number;
+      needs: number;
+      wants: number;
+      other: number;
+      savingsOut: number;
+      debt: number;
+    }
   >();
   const buckets: string[] = [];
   for (let i = monthsBack - 1; i >= 0; i -= 1) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     buckets.push(key);
-    recorded.set(key, { income: 0, needs: 0, wants: 0, savingsOut: 0, debt: 0 });
+    recorded.set(key, { income: 0, needs: 0, wants: 0, other: 0, savingsOut: 0, debt: 0 });
   }
   for (const tx of transactions) {
     const key = tx.occurred_on.slice(0, 7);
@@ -314,25 +322,31 @@ export function monthlySummaries(
       const kind = tx.category_id ? categoryKinds.get(tx.category_id) : null;
       if (kind === 'need') bucket.needs += amount;
       else if (kind === 'want') bucket.wants += amount;
+      // Dépense sans catégorie : elle sort quand même du compte, donc de l'épargne.
+      else bucket.other += amount;
     }
   }
 
   return buckets.map((key) => {
     const r = recorded.get(key)!;
     const isCurrent = key === currentKey;
-    // Mois courant : on garde les moyennes déclarées comme plancher, pour
-    // éviter qu'une seule saisie transforme l'utilisateur en champion.
-    // Les mois passés restent à ce qui a réellement été enregistré.
     const incomeEstimated = isCurrent && r.income <= 0 ? fallbackIncome : 0;
     const income = r.income > 0 ? r.income : isCurrent ? fallbackIncome : 0;
-    const needsEstimated =
-      isCurrent && fallbackNeeds > r.needs ? fallbackNeeds - r.needs : 0;
-    const needs = isCurrent ? Math.max(r.needs, fallbackNeeds) : r.needs;
+    // Dès qu'une dépense est saisie, seules les dépenses réelles comptent : on
+    // n'invente plus un plancher de besoins qui gonflerait l'épargne affichée.
+    // Les moyennes d'inscription ne servent que si rien n'est encore saisi.
+    const recordedSpending = r.needs + r.wants + r.other;
+    const hasRecordedSpending = recordedSpending > 0;
+    const spentEstimated = isCurrent && !hasRecordedSpending ? fallbackNeeds : 0;
+    const needs = hasRecordedSpending || !isCurrent ? r.needs : fallbackNeeds;
+    const spent = hasRecordedSpending || !isCurrent ? recordedSpending : fallbackNeeds;
     // Remboursements de dettes : le remboursement réel remplace le forfait
     // dès qu'il est supérieur, sinon la mensualité prévue reste l'engagement
     // du mois. Les mois passés ne comptent que le réel enregistré.
     const debtPayments = isCurrent ? Math.max(r.debt, fallbackDebt) : r.debt;
-    const savingsAmount = Math.max(0, income - needs - r.savingsOut - debtPayments);
+    // L'épargne, c'est ce qui reste une fois tout le reste payé. Les versements
+    // sur objectifs en font partie : c'est de l'argent mis de côté, pas dépensé.
+    const savingsAmount = Math.max(0, income - spent - debtPayments);
     return {
       month: key,
       income,
@@ -342,13 +356,42 @@ export function monthlySummaries(
       savingsOut: r.savingsOut,
       debtPayments,
       incomeEstimated,
-      needsEstimated,
+      spent,
+      spentEstimated,
     };
   });
 }
 
 export const currentMonthKey = (now = new Date()): string =>
   `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+export interface SavingsLedger {
+  /** Argent réellement mis de côté aujourd'hui (versements − reprises). */
+  pot: number;
+  /** Net mis de côté ce mois-ci ; négatif quand l'épargne a été reprise. */
+  monthNet: number;
+}
+
+/**
+ * Solde du pot d'épargne et mouvement net du mois. On ne peut pas avoir un pot
+ * négatif : une reprise supérieure aux versements est une saisie à corriger.
+ */
+export function savingsLedger(movements: SavingsMovement[], now = new Date()): SavingsLedger {
+  const monthKey = currentMonthKey(now);
+  let pot = 0;
+  let monthNet = 0;
+  for (const movement of movements) {
+    const signed = (movement.kind === 'withdraw' ? -1 : 1) * num(movement.amount);
+    pot += signed;
+    if (movement.occurred_on.slice(0, 7) === monthKey) monthNet += signed;
+  }
+  return { pot: Math.max(0, round2(pot)), monthNet: round2(monthNet) };
+}
+
+/** Reste du mois : négatif quand les dépenses dépassent les revenus. */
+export function monthlyCashflow(income: number, spent: number, debtPayments: number): number {
+  return round2(num(income) - num(spent) - num(debtPayments));
+}
 
 export const monthLabel = (key: string): string => {
   const [year, month] = key.split('-').map(Number);

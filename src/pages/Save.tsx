@@ -14,9 +14,11 @@ import {
 import { useAuth } from '../lib/auth';
 import {
   useAddGoal,
+  useAddSavings,
   useContributeGoal,
   useDeleteDebt,
   useDeleteGoal,
+  useDeleteSaving,
   useDeleteTransaction,
   useRepayDebt,
   useRestoreTransaction,
@@ -46,12 +48,14 @@ import {
   debtToIncomeRatio,
   goalProgress,
   monthLabel,
+  monthlyCashflow,
   monthlySummaries,
   netWorth,
   netWorthHistory,
   num,
   receivableTotal,
   savingsRate,
+  savingsLedger,
   shortMonthLabel,
 } from '../lib/calc';
 import { categoryIcon } from '../lib/icons';
@@ -63,7 +67,7 @@ import {
 } from '../lib/debts';
 import { debtBosses } from '../lib/game';
 import { TransactionSheet } from '../components/TransactionSheet';
-import type { Debt, Goal, Transaction, TxType } from '../lib/types';
+import type { Debt, Goal, SavingsMovement, Transaction, TxType } from '../lib/types';
 
 const POCKET_LABEL: Record<string, string> = {
   subsistence: 'Subsistance',
@@ -229,6 +233,8 @@ export default function Save() {
   const saveDebt = useSaveDebt(userId);
   const deleteDebt = useDeleteDebt(userId);
   const repayDebt = useRepayDebt(userId);
+  const addSavings = useAddSavings(userId);
+  const deleteSaving = useDeleteSaving(userId);
   const [goalOpen, setGoalOpen] = useState(false);
   const [goalName, setGoalName] = useState('');
   const [goalTarget, setGoalTarget] = useState('');
@@ -259,6 +265,12 @@ export default function Save() {
   const [repayError, setRepayError] = useState<string | null>(null);
   const [repayDate, setRepayDate] = useState(todayISO());
   const [payoffStrategy, setPayoffStrategy] = useState<'avalanche' | 'snowball'>('avalanche');
+  const [savingOpen, setSavingOpen] = useState(false);
+  const [savingKind, setSavingKind] = useState<SavingsMovement['kind']>('set_aside');
+  const [savingAmount, setSavingAmount] = useState('');
+  const [savingDate, setSavingDate] = useState(todayISO());
+  const [savingNote, setSavingNote] = useState('');
+  const [savingError, setSavingError] = useState<string | null>(null);
 
   const counterparties = useMemo(
     () => debtCounterparties(data?.debts ?? [], debtDirection),
@@ -317,13 +329,15 @@ export default function Save() {
       savingsOut: 0,
       debtPayments: 0,
       incomeEstimated: 0,
-      needsEstimated: 0,
+      spent: 0,
+      spentEstimated: 0,
     };
     const monthTransactions = data.transactions
       .filter((tx) => tx.occurred_on.slice(0, 7) === month)
       .filter((tx) => (filter === 'all' ? true : tx.type === filter))
       .sort((a, b) => (a.occurred_on < b.occurred_on ? 1 : -1));
     const assetsValue = data.assets.reduce((sum, asset) => sum + num(asset.value), 0);
+    const ledger = savingsLedger(data.savings ?? []);
     return {
       summaries,
       selected,
@@ -333,6 +347,9 @@ export default function Save() {
       debtBalance: debtBalanceTotal(data.debts),
       receivable: receivableTotal(data.debts),
       assetsValue,
+      savingsPot: ledger.pot,
+      savingsMonthNet: ledger.monthNet,
+      savingsRecent: (data.savings ?? []).slice(0, 6),
       netAssets: netWorth(assetsValue, data.debts),
       netWorthHistory: netWorthHistory(data.transactions, data.debts, assetsValue),
     };
@@ -344,20 +361,25 @@ export default function Save() {
   const goalRate = num(data.profile.savings_rate_goal) / 100;
   const rate = savingsRate(
     derived.selected.income,
-    derived.selected.needs + derived.selected.savingsOut + derived.selected.debtPayments
+    derived.selected.spent + derived.selected.debtPayments
   );
   const coach = coachMessage(
     derived.selected.income,
-    derived.selected.needs,
+    derived.selected.spent,
     rate,
     num(data.profile.savings_rate_goal)
   );
-  const overBudget = derived.selected.needs > derived.selected.income && derived.selected.income > 0;
+  const overBudget = derived.selected.spent > derived.selected.income && derived.selected.income > 0;
   const months = [...derived.summaries].reverse();
   const incomeForRatio =
     derived.selected.income > 0 ? derived.selected.income : num(data.profile.avg_income);
   const debtRatio = debtToIncomeRatio(derived.debtMonthly, incomeForRatio);
   const orderedDebts = debtPayoffOrder(data.debts, payoffStrategy);
+  const cashflow = monthlyCashflow(
+    derived.selected.income,
+    derived.selected.spent,
+    derived.selected.debtPayments
+  );
 
   const parseAmount = (value: string) =>
     Number.parseFloat(value.replace(/\s/g, '').replace(',', '.')) || 0;
@@ -467,6 +489,35 @@ export default function Save() {
       setRepayDate(todayISO());
     } catch (err) {
       setRepayError(err instanceof Error ? err.message : 'Enregistrement impossible.');
+    }
+  };
+
+  const submitSaving = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSavingError(null);
+    const amount = parseAmount(savingAmount);
+    if (amount <= 0) {
+      setSavingError('Saisis un montant supérieur à zéro.');
+      return;
+    }
+    if (savingKind === 'withdraw' && amount > derived.savingsPot) {
+      setSavingError(
+        `Ton épargne disponible est de ${formatAmount(derived.savingsPot, currency)}.`
+      );
+      return;
+    }
+    try {
+      await addSavings.mutateAsync({
+        kind: savingKind,
+        amount,
+        occurred_on: savingDate || todayISO(),
+        note: savingNote,
+      });
+      setSavingOpen(false);
+      setSavingAmount('');
+      setSavingNote('');
+    } catch (err) {
+      setSavingError(err instanceof Error ? err.message : 'Enregistrement impossible.');
     }
   };
 
@@ -581,11 +632,126 @@ export default function Save() {
             </div>
           ) : null}
           <p className="mt-4 text-[12px] leading-relaxed text-mist">
-            Épargne = revenus − besoins courants. Les envies ne réduisent pas ton épargne dans ce
-            calcul, mais elles puisent dans ce qui reste.
+            Épargne = revenus − toutes tes dépenses (besoins et envies) − remboursements de dettes.
+            Les versements sur objectifs ne la réduisent pas : c'est de l'argent déjà mis de côté.
           </p>
         </section>
       </div>
+
+      <section className="card p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="label">Épargne mise de côté</p>
+            <p className="num mt-2 text-[30px] font-semibold leading-none">
+              {formatAmount(derived.savingsPot, currency)}
+              <span className="ml-2 text-[13px] font-medium text-mist">
+                {currencyLabel(currency)}
+              </span>
+            </p>
+            <p className="mt-1 text-[12px] text-mist">
+              {derived.savingsMonthNet === 0
+                ? 'Aucun mouvement ce mois'
+                : `${derived.savingsMonthNet > 0 ? '+' : '−'}${formatAmount(
+                    Math.abs(derived.savingsMonthNet),
+                    currency
+                  )} ce mois`}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-primary h-11 text-[13px]"
+              onClick={() => {
+                setSavingKind('set_aside');
+                setSavingAmount('');
+                setSavingNote('');
+                setSavingDate(todayISO());
+                setSavingError(null);
+                setSavingOpen(true);
+              }}
+            >
+              <Plus size={15} strokeWidth={2} /> Mettre de côté
+            </button>
+            {derived.savingsPot > 0 ? (
+              <button
+                type="button"
+                className="btn btn-secondary h-11 text-[13px]"
+                onClick={() => {
+                  setSavingKind('withdraw');
+                  setSavingAmount(
+                    cashflow < 0 ? String(Math.min(-cashflow, derived.savingsPot)) : ''
+                  );
+                  setSavingNote('');
+                  setSavingDate(todayISO());
+                  setSavingError(null);
+                  setSavingOpen(true);
+                }}
+              >
+                Reprendre
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {cashflow < 0 ? (
+          <div className="mt-4">
+            <Alert
+              tone="warning"
+              title={`Il te manque ${formatAmount(-cashflow, currency)} ce mois-ci`}
+            >
+              Tes dépenses et tes remboursements dépassent tes revenus.{' '}
+              {derived.savingsPot > 0
+                ? `Ton épargne mise de côté (${formatAmount(
+                    derived.savingsPot,
+                    currency
+                  )}) absorbe cet écart : reprends ${formatAmount(
+                    Math.min(-cashflow, derived.savingsPot),
+                    currency
+                  )} pour que le mois reste juste.`
+                : `Rien n'est encore mis de côté : ce mois est financé par autre chose (aide, crédit, vente).`}
+            </Alert>
+          </div>
+        ) : null}
+
+        {derived.savingsRecent.length > 0 ? (
+          <ul className="mt-4 divide-y divide-line">
+            {derived.savingsRecent.map((movement) => (
+              <li key={movement.id} className="flex items-center gap-3 py-2 text-[13px]">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">
+                    {movement.note ||
+                      (movement.kind === 'withdraw' ? 'Reprise d’épargne' : 'Mis de côté')}
+                  </p>
+                  <p className="text-[12px] text-mist">{formatDate(movement.occurred_on)}</p>
+                </div>
+                <span className="num font-semibold">
+                  {movement.kind === 'withdraw' ? '−' : '+'}
+                  {formatAmount(num(movement.amount), currency)}
+                </span>
+                <button
+                  type="button"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-mist transition-colors hover:bg-coral/10 hover:text-coral-text"
+                  aria-label={`Supprimer le mouvement du ${formatDate(movement.occurred_on)}`}
+                  onClick={() => deleteSaving.mutate(movement.id)}
+                >
+                  <Trash2 size={15} strokeWidth={1.75} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-3 text-[12px] leading-relaxed text-mist">
+            Mets de côté ce que tu ne dépenses pas : c'est ton épargne réelle, séparée de ce qui
+            reste à vivre.
+          </p>
+        )}
+
+        <p className="mt-4 border-t border-line pt-3 text-[12px] leading-relaxed text-mist">
+          Ton fonds d'urgence ({formatAmount(num(data.emergency.amount_saved), currency)}) reste un
+          compartiment réservé, suivi à part : il n'entre pas dans ce pot, pour ne pas compter deux
+          fois la même épargne.
+        </p>
+      </section>
 
       <section data-tour="goals">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1462,6 +1628,70 @@ export default function Save() {
               : repayPreview?.settles
                 ? 'Solder la dette'
                 : 'Enregistrer le versement'}
+          </button>
+        </form>
+      </Sheet>
+
+      <Sheet
+        open={savingOpen}
+        onClose={() => setSavingOpen(false)}
+        title={savingKind === 'withdraw' ? "Reprendre de l'épargne" : 'Mettre de côté'}
+        subtitle={
+          savingKind === 'withdraw'
+            ? `${formatAmount(derived.savingsPot, currency)} disponibles`
+            : 'Cet argent sort de ton reste à vivre et devient ton épargne.'
+        }
+      >
+        <form onSubmit={submitSaving} className="space-y-4">
+          <div>
+            <label htmlFor="saving-amount" className="field-label">
+              Montant
+            </label>
+            <input
+              id="saving-amount"
+              className="field h-16 text-[24px] font-semibold"
+              inputMode="decimal"
+              value={savingAmount}
+              onChange={(event) => {
+                setSavingAmount(event.target.value);
+                setSavingError(null);
+              }}
+              placeholder="0"
+            />
+          </div>
+          <div>
+            <label htmlFor="saving-date" className="field-label">
+              Date
+            </label>
+            <input
+              id="saving-date"
+              type="date"
+              className="field"
+              value={savingDate}
+              max={todayISO()}
+              onChange={(event) => setSavingDate(event.target.value)}
+            />
+          </div>
+          <div>
+            <label htmlFor="saving-note" className="field-label">
+              Note <span className="font-normal text-mist">(facultatif)</span>
+            </label>
+            <input
+              id="saving-note"
+              className="field"
+              value={savingNote}
+              onChange={(event) => setSavingNote(event.target.value)}
+              placeholder="Ex. épargne du mois"
+              maxLength={60}
+            />
+          </div>
+          <FieldError>{savingError}</FieldError>
+          <button type="submit" className="btn btn-primary w-full" disabled={addSavings.isPending}>
+            {addSavings.isPending
+              ? 'Enregistrement…'
+              : savingKind === 'withdraw'
+                ? "Reprendre de l'épargne"
+                : 'Mettre de côté'}
           </button>
         </form>
       </Sheet>

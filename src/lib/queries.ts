@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { supabase } from './supabase';
 import { flushPendingTransactions, pendingCount, queueTransaction, isOnline } from './offline';
-import { applyDebtPayment, findDebtByCounterparty, mergeDebtValues } from './debts';
+import { findDebtByCounterparty, mergeDebtValues } from './debts';
 import { todayISO } from './format';
 import type {
   AdminAccount,
@@ -15,6 +15,7 @@ import type {
   Debt,
   EmergencyFund,
   Goal,
+  SavingsMovement,
   NotificationSettings,
   Profile,
   ProtectionItem,
@@ -41,6 +42,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     protection,
     assets,
     debts,
+    savings,
     goals,
     simulations,
     tips,
@@ -63,6 +65,11 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     supabase.from('assets').select('*').order('created_at', { ascending: false }),
     supabase.from('debts').select('*').order('created_at', { ascending: false }),
     supabase
+      .from('savings_movements')
+      .select('*')
+      .order('occurred_on', { ascending: false })
+      .limit(500),
+    supabase
       .from('goals')
       .select('*')
       .eq('archived', false)
@@ -84,6 +91,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     protection,
     assets,
     debts,
+    savings,
     goals,
     simulations,
     tips,
@@ -126,6 +134,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     protection: (protection.data ?? []) as ProtectionItem[],
     assets: (assets.data ?? []) as Asset[],
     debts: (debts.data ?? []) as Debt[],
+    savings: (savings.data ?? []) as SavingsMovement[],
     goals: (goals.data ?? []) as Goal[],
     simulations: (simulations.data ?? []) as Simulation[],
     tips: (tips.data ?? []) as Tip[],
@@ -642,46 +651,31 @@ export function repayDebtMutationOptions(userId: string | undefined) {
   return {
     mutationFn: async ({ id, amount, occurred_on }: RepayDebtInput) => {
       if (!userId) throw new Error('Session expirée');
-      if (amount <= 0) throw new Error('Montant invalide');
-      const { data: debt, error: readError } = await supabase
-        .from('debts')
-        .select('title, balance, monthly_payment')
-        .eq('id', id)
-        .single();
-      if (readError) throw new Error(readError.message);
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide');
 
-      // Paiement partiel : le solde baisse du montant versé, sans jamais passer
-      // sous zéro. Le surplus d'une saisie trop élevée n'est pas imputé.
-      const payment = applyDebtPayment(Number(debt?.balance ?? 0), amount);
-      if (payment.applied <= 0) throw new Error('Cette dette est déjà soldée.');
-
-      const { error } = await supabase
-        .from('debts')
-        .update({
-          balance: payment.remaining,
-          // Une dette soldée ne garde pas de mensualité fantôme.
-          monthly_payment: payment.settles ? 0 : Number(debt?.monthly_payment ?? 0),
-        })
-        .eq('id', id);
+      // Une seule fonction en base : solde et transaction sont écrits ensemble,
+      // donc un échec ne peut pas laisser un solde réduit sans historique.
+      const { data, error } = await supabase.rpc('repay_debt', {
+        p_debt_id: id,
+        p_amount: amount,
+        p_occurred_on: occurred_on || todayISO(),
+      });
       if (error) throw new Error(error.message);
 
-      const { error: txError } = await supabase.from('transactions').insert({
-        user_id: userId,
-        type: 'expense',
-        amount: payment.applied,
-        category_id: null,
-        goal_id: null,
-        debt_id: id,
-        occurred_on: occurred_on || todayISO(),
-        note: payment.settles
-          ? `Dette soldée : ${debt?.title ?? 'dette'}`
-          : `Remboursement partiel : ${debt?.title ?? 'dette'}`,
-        recurrence: 'none',
-        parent_tx_id: null,
-        income_kind: null,
-      });
-      if (txError) throw new Error(txError.message);
-      return payment;
+      const result = (Array.isArray(data) ? data[0] : data) as {
+        applied: number;
+        balance: number;
+        settled: boolean;
+      } | null;
+      if (!result) throw new Error('Remboursement impossible.');
+
+      const applied = Number(result.applied);
+      return {
+        applied,
+        remaining: Number(result.balance),
+        settles: Boolean(result.settled),
+        capped: applied < Math.round(amount * 100) / 100,
+      };
     },
   };
 }
@@ -699,6 +693,50 @@ export function useDeleteDebt(userId: string | undefined) {
   return useMutation({
     mutationFn: async (id: string) => {
       const { error } = await supabase.from('debts').delete().eq('id', id);
+      if (error) throw new Error(error.message);
+    },
+    onSuccess: () => invalidate(userId),
+  });
+}
+
+export type SavingsInput = {
+  kind: SavingsMovement['kind'];
+  amount: number;
+  occurred_on: string;
+  note: string | null;
+};
+
+/** Options pures de la mutation, testables sans React. */
+export function addSavingsMutationOptions(userId: string | undefined) {
+  return {
+    mutationFn: async ({ kind, amount, occurred_on, note }: SavingsInput) => {
+      if (!userId) throw new Error('Session expirée');
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide');
+      const { error } = await supabase.from('savings_movements').insert({
+        user_id: userId,
+        kind,
+        amount,
+        occurred_on,
+        note: note?.trim() || null,
+      });
+      if (error) throw new Error(error.message);
+    },
+  };
+}
+
+export function useAddSavings(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    ...addSavingsMutationOptions(userId),
+    onSuccess: () => invalidate(userId),
+  });
+}
+
+export function useDeleteSaving(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from('savings_movements').delete().eq('id', id);
       if (error) throw new Error(error.message);
     },
     onSuccess: () => invalidate(userId),

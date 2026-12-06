@@ -3,7 +3,8 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'rea
 import { AppShell } from './components/AppShell';
 import { Logo, PageSkeleton } from './components/ui';
 import { useAuth } from './lib/auth';
-import { useRecurringTransactions, useWorkspace } from './lib/queries';
+import { useOnlineStatus, useRecurringTransactions, useWorkspace } from './lib/queries';
+import { workspaceFailureCopy } from './lib/errors';
 import Auth from './pages/Auth';
 
 // Écrans chargés à la demande : le bundle initial ne contient plus les huit
@@ -43,7 +44,8 @@ function useGuardedWorkspace() {
 }
 
 function Protected() {
-  const { session, loading, data, isLoading, error } = useGuardedWorkspace();
+  const { session, loading, data, isLoading, error, refetch, isFetching } = useGuardedWorkspace();
+  const { online } = useOnlineStatus();
   const location = useLocation();
 
   if (loading) return <Splash />;
@@ -59,19 +61,18 @@ function Protected() {
   }
 
   if (error) {
+    const copy = workspaceFailureCopy(online);
     return (
       <div className="container-app flex min-h-[70dvh] flex-col items-center justify-center gap-3 text-center">
-        <h1 className="text-2xl">Impossible de charger tes données</h1>
-        <p className="max-w-sm text-sm text-mist">
-          Vérifie ta connexion internet, puis recharge la page. Tes données restent en sécurité sur
-          ton compte.
-        </p>
+        <h1 className="text-2xl">{copy.title}</h1>
+        <p className="max-w-sm text-sm text-mist">{copy.body}</p>
         <button
           type="button"
           className="btn btn-primary mt-2"
-          onClick={() => window.location.reload()}
+          disabled={isFetching}
+          onClick={() => refetch()}
         >
-          Réessayer
+          {isFetching ? 'Nouvelle tentative…' : copy.action}
         </button>
       </div>
     );

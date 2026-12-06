@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
+import { readInitialSession } from './auth-session';
 
 interface AuthValue {
   session: Session | null;
@@ -43,9 +44,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    supabase.auth.getSession().then(({ data }) => {
+    // Borné dans le temps : un serveur injoignable ne doit pas laisser l'app
+    // bloquée sur l'écran de chargement.
+    readInitialSession(() => supabase.auth.getSession()).then((initial) => {
       if (!active) return;
-      setSession(data.session);
+      setSession(initial);
       setLoading(false);
     });
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, next) => {

@@ -116,6 +116,17 @@ export interface Debt {
   created_at: string;
 }
 
+/** Mouvement d'épargne : versement (`set_aside`) ou reprise (`withdraw`). */
+export interface SavingsMovement {
+  id: string;
+  user_id: string;
+  kind: 'set_aside' | 'withdraw';
+  amount: number;
+  occurred_on: string;
+  note: string | null;
+  created_at: string;
+}
+
 export interface Goal {
   id: string;
   user_id: string;
@@ -197,6 +208,7 @@ export interface Workspace {
   protection: ProtectionItem[];
   assets: Asset[];
   debts: Debt[];
+  savings: SavingsMovement[];
   goals: Goal[];
   simulations: Simulation[];
   tips: Tip[];
@@ -237,8 +249,10 @@ export interface MonthSummary {
   debtPayments: number;
   /** Part du revenu qui vient des moyennes d'inscription (0 si mois réel). */
   incomeEstimated: number;
-  /** Part des besoins qui vient des moyennes d'inscription (plancher déclaré). */
-  needsEstimated: number;
+  /** Dépenses du mois : besoins + envies + dépenses sans catégorie. */
+  spent: number;
+  /** Part de `spent` qui vient des moyennes d'inscription (0 si dépenses réelles). */
+  spentEstimated: number;
 }
 
 /** Agrégats du panel administrateur (aucune donnée financière individuelle). */

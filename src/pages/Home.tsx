@@ -44,6 +44,8 @@ import {
   receivableTotal,
   pocketAmounts,
   savingsRate,
+  savingsLedger,
+  monthlyCashflow,
   weeklyReview,
 } from '../lib/calc';
 import { categoryIcon } from '../lib/icons';
@@ -100,11 +102,11 @@ export default function Home() {
     const income = current?.income ?? 0;
     const needs = current?.needs ?? 0;
     const wants = current?.wants ?? 0;
+    const spent = current?.spent ?? 0;
     const saved = current?.savings ?? 0;
-    const rate = savingsRate(
-      income,
-      needs + (current?.savingsOut ?? 0) + (current?.debtPayments ?? 0)
-    );
+    const rate = savingsRate(income, spent + (current?.debtPayments ?? 0));
+    const cashflow = monthlyCashflow(income, spent, current?.debtPayments ?? 0);
+    const savingsPot = savingsLedger(data.savings ?? []).pot;
     const pockets = pocketAmounts(saved, data.allocation);
     const needsForPlanning =
       (needs > 0 ? needs : num(data.profile.avg_needs)) + debtMonthly;
@@ -150,7 +152,13 @@ export default function Home() {
       income,
       needs,
       wants,
+      spent,
       saved,
+      savingsOut: current?.savingsOut ?? 0,
+      spentEstimated: current?.spentEstimated ?? 0,
+      debtPayments: current?.debtPayments ?? 0,
+      deficit: cashflow < 0 ? -cashflow : 0,
+      savingsPot,
       rate,
       pockets,
       needsForPlanning,
@@ -179,7 +187,7 @@ export default function Home() {
   if (!data || !derived || !game) return null;
 
   const currency = data.profile.currency;
-  const coach = coachMessage(derived.income, derived.needs, derived.rate, num(data.profile.savings_rate_goal));
+  const coach = coachMessage(derived.income, derived.spent, derived.rate, num(data.profile.savings_rate_goal));
   const goalRate = num(data.profile.savings_rate_goal) / 100;
   const rateProgress = goalRate > 0 ? derived.rate / goalRate : 0;
   const firstName = data.profile.first_name || session?.user.email?.split('@')[0] || '';
@@ -243,13 +251,13 @@ export default function Home() {
               {(() => {
                 const last = derived?.summaries?.[derived.summaries.length - 1];
                 const incomeEstimated = last?.incomeEstimated ?? 0;
-                const needsEstimated = last?.needsEstimated ?? 0;
+                const spentEstimated = last?.spentEstimated ?? 0;
                 const parts = [
                   incomeEstimated > 0
                     ? `Revenu ${formatAmount(incomeEstimated, currency)} estimé`
                     : null,
-                  needsEstimated > 0
-                    ? `Besoins ${formatAmount(needsEstimated, currency)} estimés`
+                  spentEstimated > 0
+                    ? `Dépenses ${formatAmount(spentEstimated, currency)} estimées`
                     : null,
                 ].filter((part): part is string => part !== null);
                 return parts.length > 0 ? (
@@ -258,6 +266,18 @@ export default function Home() {
                   </p>
                 ) : null;
               })()}
+              {derived.savingsOut > 0 ? (
+                <p className="mt-1 text-[12px] text-ink/75">
+                  dont {formatAmount(derived.savingsOut, currency)} déjà mis de côté sur tes
+                  objectifs.
+                </p>
+              ) : null}
+              {derived.deficit > 0 ? (
+                <p className="mt-2 text-[12px] font-semibold text-ink">
+                  Il te manque {formatAmount(derived.deficit, currency)} ce mois-ci : couvre-le avec
+                  ton épargne ({formatAmount(derived.savingsPot, currency)} disponible).
+                </p>
+              ) : null}
               {derived.hasVariableIncome && derived.variableBase.median > 0 ? (
                 <p className="mt-1 text-[12px] text-ink/75">
                   Revenus variables : base de calcul{' '}
@@ -309,12 +329,23 @@ export default function Home() {
               </p>
             </div>
             <div className="rounded-2xl bg-ink/8 p-3">
-              <p className="text-[12px] font-medium text-ink/75">Besoins</p>
+              <p className="text-[12px] font-medium text-ink/75">Dépensé</p>
               <p className="num mt-0.5 text-[16px] font-semibold">
-                {formatAmount(derived.needs, currency)}{' '}
+                {formatAmount(derived.spent, currency)}{' '}
                 <span className="text-[12px] font-medium text-ink/75">{currencyLabel(currency)}</span>
               </p>
             </div>
+            {derived.debtPayments > 0 ? (
+              <div className="rounded-2xl bg-ink/8 p-3">
+                <p className="text-[12px] font-medium text-ink/75">Remboursements</p>
+                <p className="num mt-0.5 text-[16px] font-semibold">
+                  {formatAmount(derived.debtPayments, currency)}{' '}
+                  <span className="text-[12px] font-medium text-ink/75">
+                    {currencyLabel(currency)}
+                  </span>
+                </p>
+              </div>
+            ) : null}
           </div>
         </section>
 

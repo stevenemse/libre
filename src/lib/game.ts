@@ -497,7 +497,7 @@ export function gameStatsForWorkspace(data: Workspace, today = todayISO()): Game
   const needs = current?.needs ?? 0;
   const rate = savingsRate(
     income,
-    needs + (current?.savingsOut ?? 0) + (current?.debtPayments ?? 0)
+    (current?.spent ?? 0) + (current?.debtPayments ?? 0)
   );
   const monthlyNeeds = (needs > 0 ? needs : num(data.profile.avg_needs)) + debtMonthly;
   const emergencySaved = Math.max(

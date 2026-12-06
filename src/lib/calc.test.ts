@@ -16,6 +16,8 @@ import {
   nextAction,
   weeklyReview,
   monthlySummaries,
+  monthlyCashflow,
+  savingsLedger,
   monthsToCoverNeeds,
   monthsToEmergencyFund,
   monthsToFreedom,
@@ -210,8 +212,47 @@ describe('synthèse mensuelle', () => {
       income: 300_000,
       needs: 100_000,
       wants: 30_000,
-      savings: 200_000,
+      spent: 130_000,
+      savings: 170_000,
     });
+  });
+
+  it('déduit aussi les dépenses sans catégorie de l’épargne', () => {
+    const rows = [
+      tx({ occurred_on: '2026-10-02', amount: 200_000, type: 'income' }),
+      tx({ occurred_on: '2026-10-04', amount: 15_000, category_id: null }),
+    ];
+    const summaries = monthlySummaries(rows, kinds, { income: 0, needs: 0 }, 1, new Date(2026, 9, 15));
+    expect(summaries[0].spent).toBe(15_000);
+    expect(summaries[0].savings).toBe(185_000);
+  });
+
+  it('n’applique le plancher de besoins estimé que si aucune dépense n’est saisie', () => {
+    const now = new Date(2026, 9, 15);
+    const withSpending = monthlySummaries(
+      [
+        tx({ occurred_on: '2026-10-02', amount: 200_000, type: 'income' }),
+        tx({ occurred_on: '2026-10-05', amount: 10_000, category_id: 'c-need' }),
+      ],
+      kinds,
+      { income: 0, needs: 80_000 },
+      1,
+      now
+    );
+    expect(withSpending[0].spent).toBe(10_000);
+    expect(withSpending[0].savings).toBe(190_000);
+    expect(withSpending[0].spentEstimated).toBe(0);
+
+    const withoutSpending = monthlySummaries(
+      [tx({ occurred_on: '2026-10-02', amount: 200_000, type: 'income' })],
+      kinds,
+      { income: 0, needs: 80_000 },
+      1,
+      now
+    );
+    expect(withoutSpending[0].spent).toBe(80_000);
+    expect(withoutSpending[0].spentEstimated).toBe(80_000);
+    expect(withoutSpending[0].savings).toBe(120_000);
   });
 
   it('utilise les moyennes d’onboarding sans transaction', () => {
@@ -497,6 +538,29 @@ describe('dettes et patrimoine net', () => {
 });
 
 describe('coût du crédit et ordre de remboursement', () => {
+  it('cumule les versements et retire les reprises d’épargne', () => {
+    const movements = [
+      { id: 's1', user_id: 'u', kind: 'set_aside' as const, amount: 50_000, occurred_on: '2026-11-02', note: null, created_at: '' },
+      { id: 's2', user_id: 'u', kind: 'set_aside' as const, amount: 30_000, occurred_on: '2026-12-02', note: null, created_at: '' },
+      { id: 's3', user_id: 'u', kind: 'withdraw' as const, amount: 20_000, occurred_on: '2026-12-05', note: null, created_at: '' },
+    ];
+
+    expect(savingsLedger(movements, new Date(2026, 11, 15))).toEqual({ pot: 60_000, monthNet: 10_000 });
+  });
+
+  it('ne descend jamais sous zéro si une reprise dépasse les versements', () => {
+    const movements = [
+      { id: 's1', user_id: 'u', kind: 'set_aside' as const, amount: 10_000, occurred_on: '2026-12-02', note: null, created_at: '' },
+      { id: 's2', user_id: 'u', kind: 'withdraw' as const, amount: 15_000, occurred_on: '2026-12-03', note: null, created_at: '' },
+    ];
+    expect(savingsLedger(movements, new Date(2026, 11, 15)).pot).toBe(0);
+  });
+
+  it('signale un mois où les dépenses et dettes dépassent les revenus', () => {
+    expect(monthlyCashflow(100_000, 80_000, 30_000)).toBe(-10_000);
+    expect(monthlyCashflow(100_000, 60_000, 20_000)).toBe(20_000);
+  });
+
   it('calcule la durée et les intérêts d’un crédit amortissable', () => {
     const plan = debtRepaymentPlan(400_000, 50_000, 12);
     expect(plan?.months).toBe(9);
