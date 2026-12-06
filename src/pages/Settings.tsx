@@ -104,10 +104,13 @@ export default function Settings() {
           categories: data.categories.filter((category) => category.user_id === userId),
           transactions: data.transactions,
           assets: data.assets,
+          debts: data.debts,
           goals: data.goals,
           simulations: data.simulations,
           protection: data.protection,
           tipsProgress: data.progress,
+          challenges: data.userChallenges,
+          notifications: data.notifications,
         },
         null,
         2

@@ -73,6 +73,22 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [sheetType, setSheetType] = useState<TxType>('expense');
   const [tourOpen, setTourOpen] = useState(false);
   const [tourPrompted, setTourPrompted] = useState(false);
+  const [fabHidden, setFabHidden] = useState(false);
+
+  // Sur mobile, le bouton d'ajout s'efface quand on descend dans la page pour ne
+  // plus recouvrir le texte, et revient dès qu'on remonte ou qu'on est en haut.
+  useEffect(() => {
+    let lastY = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (y < 80) setFabHidden(false);
+      else if (y > lastY + 6) setFabHidden(true);
+      else if (y < lastY - 6) setFabHidden(false);
+      lastY = y;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
   const saveProfile = useSaveProfile(userId);
   const { theme, toggle: toggleTheme } = useTheme();
   const game = useMemo(
@@ -256,7 +272,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             type="button"
             onClick={() => openSheet('expense')}
             data-tour="add"
-            className="fixed bottom-24 right-4 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-ink shadow-[0_8px_28px_rgba(168,255,0,0.22)] transition-transform active:scale-95 lg:hidden"
+            tabIndex={fabHidden ? -1 : undefined}
+            className={cn(
+              'fixed bottom-24 right-4 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-ink shadow-[0_8px_28px_rgba(168,255,0,0.22)] transition-all duration-200 active:scale-95 lg:hidden',
+              fabHidden ? 'pointer-events-none translate-y-24 opacity-0' : 'translate-y-0 opacity-100'
+            )}
             aria-label="Ajouter une transaction"
           >
             <Plus size={24} strokeWidth={2.2} />

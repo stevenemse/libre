@@ -242,10 +242,19 @@ export default function Home() {
               </p>
               {(() => {
                 const last = derived?.summaries?.[derived.summaries.length - 1];
-                return (last?.incomeEstimated ?? 0) > 0 || (last?.needsEstimated ?? 0) > 0 ? (
+                const incomeEstimated = last?.incomeEstimated ?? 0;
+                const needsEstimated = last?.needsEstimated ?? 0;
+                const parts = [
+                  incomeEstimated > 0
+                    ? `Revenu ${formatAmount(incomeEstimated, currency)} estimé`
+                    : null,
+                  needsEstimated > 0
+                    ? `Besoins ${formatAmount(needsEstimated, currency)} estimés`
+                    : null,
+                ].filter((part): part is string => part !== null);
+                return parts.length > 0 ? (
                   <p className="mt-1 text-[12px] text-ink/75">
-                    Revenu {formatAmount(last?.incomeEstimated ?? 0, currency)} estimé · Besoins{' '}
-                    {formatAmount(last?.needsEstimated ?? 0, currency)} estimés ce mois.
+                    {parts.join(' · ')} ce mois.
                   </p>
                 ) : null;
               })()}

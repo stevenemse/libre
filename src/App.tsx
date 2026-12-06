@@ -1,17 +1,21 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { Logo, PageSkeleton } from './components/ui';
 import { useAuth } from './lib/auth';
 import { useRecurringTransactions, useWorkspace } from './lib/queries';
 import Auth from './pages/Auth';
-import Onboarding from './pages/Onboarding';
-import Home from './pages/Home';
-import Save from './pages/Save';
-import Invest from './pages/Invest';
-import Freedom from './pages/Freedom';
-import Tips from './pages/Tips';
-import Settings from './pages/Settings';
-import Admin from './pages/Admin';
+
+// Écrans chargés à la demande : le bundle initial ne contient plus les huit
+// pages, seuls l'accueil et la connexion arrivent tout de suite.
+const Onboarding = lazy(() => import('./pages/Onboarding'));
+const Home = lazy(() => import('./pages/Home'));
+const Save = lazy(() => import('./pages/Save'));
+const Invest = lazy(() => import('./pages/Invest'));
+const Freedom = lazy(() => import('./pages/Freedom'));
+const Tips = lazy(() => import('./pages/Tips'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Admin = lazy(() => import('./pages/Admin'));
 
 function Splash({ label = 'On prépare ton espace…' }: { label?: string }) {
   return (
@@ -108,20 +112,22 @@ function Root() {
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/connexion" element={<Auth />} />
-        <Route path="/bienvenue" element={<OnboardingGate />} />
-        <Route element={<Protected />}>
-          <Route path="/" element={<Home />} />
-          <Route path="/epargner" element={<Save />} />
-          <Route path="/investir" element={<Invest />} />
-          <Route path="/liberte" element={<Freedom />} />
-          <Route path="/conseils" element={<Tips />} />
-          <Route path="/parametres" element={<Settings />} />
-          <Route path="/admin" element={<Admin />} />
-        </Route>
-        <Route path="*" element={<Root />} />
-      </Routes>
+      <Suspense fallback={<Splash label="Chargement de la page…" />}>
+        <Routes>
+          <Route path="/connexion" element={<Auth />} />
+          <Route path="/bienvenue" element={<OnboardingGate />} />
+          <Route element={<Protected />}>
+            <Route path="/" element={<Home />} />
+            <Route path="/epargner" element={<Save />} />
+            <Route path="/investir" element={<Invest />} />
+            <Route path="/liberte" element={<Freedom />} />
+            <Route path="/conseils" element={<Tips />} />
+            <Route path="/parametres" element={<Settings />} />
+            <Route path="/admin" element={<Admin />} />
+          </Route>
+          <Route path="*" element={<Root />} />
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }
