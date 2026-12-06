@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyDebtPayment,
   debtCounterparties,
   findDebtByCounterparty,
   mergeDebtValues,
@@ -51,6 +52,44 @@ describe('prêteurs et débiteurs', () => {
 });
 
 describe('fusion de dettes', () => {
+  it('impute un paiement partiel sans éteindre la dette', () => {
+    expect(applyDebtPayment(100_000, 25_000)).toEqual({
+      applied: 25_000,
+      remaining: 75_000,
+      settles: false,
+      capped: false,
+    });
+  });
+
+  it('solde la dette quand le versement couvre le reste', () => {
+    expect(applyDebtPayment(10_000, 10_000)).toEqual({
+      applied: 10_000,
+      remaining: 0,
+      settles: true,
+      capped: false,
+    });
+  });
+
+  it('borne le versement au solde et signale le surplus non imputé', () => {
+    expect(applyDebtPayment(10_000, 12_500)).toEqual({
+      applied: 10_000,
+      remaining: 0,
+      settles: true,
+      capped: true,
+    });
+  });
+
+  it('ignore un montant nul, négatif ou une dette déjà soldée', () => {
+    expect(applyDebtPayment(5_000, 0)).toMatchObject({ applied: 0, settles: false });
+    expect(applyDebtPayment(5_000, -100)).toMatchObject({ applied: 0, settles: false });
+    expect(applyDebtPayment(0, 5_000)).toMatchObject({
+      applied: 0,
+      remaining: 0,
+      settles: false,
+      capped: true,
+    });
+  });
+
   it('additionne soldes et mensualités, moyenne les taux et garde la première échéance', () => {
     const existing = debt({
       balance: 100_000,

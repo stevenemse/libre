@@ -45,6 +45,35 @@ export function findDebtByCounterparty(
   );
 }
 
+export interface DebtPaymentResult {
+  /** Montant réellement imputé au solde : jamais plus que ce qui reste dû. */
+  applied: number;
+  /** Solde restant après le versement. */
+  remaining: number;
+  /** true si ce versement éteint la dette. */
+  settles: boolean;
+  /** true si le montant saisi dépassait le solde : le surplus n'est pas imputé. */
+  capped: boolean;
+}
+
+/**
+ * Un remboursement peut être partiel : chaque versement réduit le solde sans
+ * devoir l'éteindre. Le montant est borné au solde restant pour ne jamais
+ * enregistrer une dépense supérieure à la dette.
+ */
+export function applyDebtPayment(balance: number, payment: number): DebtPaymentResult {
+  const current = Math.max(0, Number.isFinite(balance) ? balance : 0);
+  const requested = Math.max(0, Number.isFinite(payment) ? payment : 0);
+  const applied = Math.round(Math.min(current, requested) * 100) / 100;
+  const remaining = Math.round((current - applied) * 100) / 100;
+  return {
+    applied,
+    remaining,
+    settles: applied > 0 && remaining === 0,
+    capped: requested > current,
+  };
+}
+
 export interface DebtMergeInput {
   balance: number;
   monthly_payment: number;

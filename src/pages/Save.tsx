@@ -35,7 +35,7 @@ import {
   Sheet,
   cn,
 } from '../components/ui';
-import { currencyLabel, formatAmount, formatDate, formatPercent } from '../lib/format';
+import { currencyLabel, formatAmount, formatDate, formatPercent, todayISO } from '../lib/format';
 import {
   coachMessage,
   currentMonthKey,
@@ -55,7 +55,12 @@ import {
   shortMonthLabel,
 } from '../lib/calc';
 import { categoryIcon } from '../lib/icons';
-import { debtCounterparties, findDebtByCounterparty, normalizeCounterparty } from '../lib/debts';
+import {
+  applyDebtPayment,
+  debtCounterparties,
+  findDebtByCounterparty,
+  normalizeCounterparty,
+} from '../lib/debts';
 import { debtBosses } from '../lib/game';
 import { TransactionSheet } from '../components/TransactionSheet';
 import type { Debt, Goal, Transaction, TxType } from '../lib/types';
@@ -252,6 +257,7 @@ export default function Save() {
   const [repaying, setRepaying] = useState<Debt | null>(null);
   const [repayAmount, setRepayAmount] = useState('');
   const [repayError, setRepayError] = useState<string | null>(null);
+  const [repayDate, setRepayDate] = useState(todayISO());
   const [payoffStrategy, setPayoffStrategy] = useState<'avalanche' | 'snowball'>('avalanche');
 
   const counterparties = useMemo(
@@ -356,6 +362,10 @@ export default function Save() {
   const parseAmount = (value: string) =>
     Number.parseFloat(value.replace(/\s/g, '').replace(',', '.')) || 0;
 
+  const repayPreview = repaying
+    ? applyDebtPayment(num(repaying.balance), parseAmount(repayAmount))
+    : null;
+
   const submitGoal = async (event: React.FormEvent) => {
     event.preventDefault();
     setGoalError(null);
@@ -437,14 +447,24 @@ export default function Save() {
     setRepayError(null);
     if (!repaying) return;
     const amount = parseAmount(repayAmount);
+    const balance = num(repaying.balance);
     if (amount <= 0) {
       setRepayError('Saisis un montant supérieur à zéro.');
       return;
     }
+    if (balance <= 0) {
+      setRepayError('Cette dette est déjà soldée.');
+      return;
+    }
     try {
-      await repayDebt.mutateAsync({ id: repaying.id, amount });
+      await repayDebt.mutateAsync({
+        id: repaying.id,
+        amount: Math.min(amount, balance),
+        occurred_on: repayDate || todayISO(),
+      });
       setRepaying(null);
       setRepayAmount('');
+      setRepayDate(todayISO());
     } catch (err) {
       setRepayError(err instanceof Error ? err.message : 'Enregistrement impossible.');
     }
@@ -883,6 +903,7 @@ export default function Save() {
                         onClick={() => {
                           setRepaying(debt);
                           setRepayAmount(num(debt.monthly_payment) > 0 ? String(num(debt.monthly_payment)) : '');
+                          setRepayDate(todayISO());
                           setRepayError(null);
                         }}
                       >
@@ -1326,13 +1347,17 @@ export default function Save() {
       <Sheet
         open={Boolean(repaying)}
         onClose={() => setRepaying(null)}
-        title="Rembourser une dette"
-        subtitle={repaying?.title ?? undefined}
+        title={repayPreview?.settles ? 'Solder la dette' : 'Rembourser une dette'}
+        subtitle={
+          repaying
+            ? `${repaying.title} · ${formatAmount(num(repaying.balance), currency)} restants`
+            : undefined
+        }
       >
         <form onSubmit={submitRepay} className="space-y-4">
           <div>
             <label htmlFor="repay-amount" className="field-label">
-              Montant du remboursement
+              Montant du versement
             </label>
             <input
               id="repay-amount"
@@ -1345,18 +1370,98 @@ export default function Save() {
               }}
               placeholder="0"
             />
-            <p className="label mt-1">
-              Reste{' '}
-              {formatAmount(
-                Math.max(0, num(repaying?.balance) - parseAmount(repayAmount)),
-                currency
-              )}{' '}
-              après ce versement.
-            </p>
+            {repaying ? (
+              <div
+                className="mt-2 flex flex-wrap gap-1.5"
+                role="group"
+                aria-label="Montants de versement proposés"
+              >
+                {num(repaying.monthly_payment) > 0 ? (
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => {
+                      setRepayAmount(
+                        String(Math.min(num(repaying.monthly_payment), num(repaying.balance)))
+                      );
+                      setRepayError(null);
+                    }}
+                  >
+                    Mensualité
+                  </button>
+                ) : null}
+                {[25, 50].map((percent) => (
+                  <button
+                    key={percent}
+                    type="button"
+                    className="pill"
+                    onClick={() => {
+                      setRepayAmount(String(Math.round(num(repaying.balance) * (percent / 100))));
+                      setRepayError(null);
+                    }}
+                  >
+                    {percent} %
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="pill"
+                  onClick={() => {
+                    setRepayAmount(String(num(repaying.balance)));
+                    setRepayError(null);
+                  }}
+                >
+                  Tout solder
+                </button>
+              </div>
+            ) : null}
           </div>
+
+          <div>
+            <label htmlFor="repay-date" className="field-label">
+              Date du versement
+            </label>
+            <input
+              id="repay-date"
+              type="date"
+              className="field"
+              value={repayDate}
+              max={todayISO()}
+              onChange={(event) => setRepayDate(event.target.value)}
+            />
+          </div>
+
+          {repayPreview ? (
+            <div className="rounded-2xl bg-slate2/70 p-3 text-[13px]">
+              {repayPreview.capped ? (
+                <p className="text-amber-text">
+                  Le surplus n'est pas imputé : {formatAmount(repayPreview.applied, currency)}{' '}
+                  seront déduits du solde.
+                </p>
+              ) : repayPreview.applied > 0 ? (
+                repayPreview.settles ? (
+                  <p className="text-accent-text">Ce versement solde la dette.</p>
+                ) : (
+                  <p>
+                    Paiement partiel : reste{' '}
+                    {formatAmount(repayPreview.remaining, currency)} à rembourser.
+                  </p>
+                )
+              ) : (
+                <p className="text-mist">
+                  Chaque versement, même partiel, réduit le solde et la mensualité reste suivie.
+                </p>
+              )}
+            </div>
+          ) : null}
+
           <FieldError>{repayError}</FieldError>
           <button type="submit" className="btn btn-primary w-full" disabled={repayDebt.isPending}>
-            {repayDebt.isPending ? 'Enregistrement…' : 'Enregistrer le remboursement'}
+            {repayDebt.isPending
+              ? 'Enregistrement…'
+              : repayPreview?.settles
+                ? 'Solder la dette'
+                : 'Enregistrer le versement'}
           </button>
         </form>
       </Sheet>

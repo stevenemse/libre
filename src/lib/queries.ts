@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { supabase } from './supabase';
 import { flushPendingTransactions, pendingCount, queueTransaction, isOnline } from './offline';
-import { findDebtByCounterparty, mergeDebtValues } from './debts';
+import { applyDebtPayment, findDebtByCounterparty, mergeDebtValues } from './debts';
 import { todayISO } from './format';
 import type {
   AdminAccount,
@@ -631,10 +631,16 @@ export function useSaveDebt(userId: string | undefined) {
   });
 }
 
-export function useRepayDebt(userId: string | undefined) {
-  const invalidate = useInvalidate();
-  return useMutation({
-    mutationFn: async ({ id, amount }: { id: string; amount: number }) => {
+export type RepayDebtInput = {
+  id: string;
+  amount: number;
+  occurred_on?: string;
+};
+
+/** Options pures de la mutation, testables sans React. */
+export function repayDebtMutationOptions(userId: string | undefined) {
+  return {
+    mutationFn: async ({ id, amount, occurred_on }: RepayDebtInput) => {
       if (!userId) throw new Error('Session expirée');
       if (amount <= 0) throw new Error('Montant invalide');
       const { data: debt, error: readError } = await supabase
@@ -643,13 +649,18 @@ export function useRepayDebt(userId: string | undefined) {
         .eq('id', id)
         .single();
       if (readError) throw new Error(readError.message);
-      const next = Math.max(0, Number(debt?.balance ?? 0) - amount);
+
+      // Paiement partiel : le solde baisse du montant versé, sans jamais passer
+      // sous zéro. Le surplus d'une saisie trop élevée n'est pas imputé.
+      const payment = applyDebtPayment(Number(debt?.balance ?? 0), amount);
+      if (payment.applied <= 0) throw new Error('Cette dette est déjà soldée.');
+
       const { error } = await supabase
         .from('debts')
         .update({
-          balance: next,
+          balance: payment.remaining,
           // Une dette soldée ne garde pas de mensualité fantôme.
-          monthly_payment: next === 0 ? 0 : Number(debt?.monthly_payment ?? 0),
+          monthly_payment: payment.settles ? 0 : Number(debt?.monthly_payment ?? 0),
         })
         .eq('id', id);
       if (error) throw new Error(error.message);
@@ -657,18 +668,28 @@ export function useRepayDebt(userId: string | undefined) {
       const { error: txError } = await supabase.from('transactions').insert({
         user_id: userId,
         type: 'expense',
-        amount,
+        amount: payment.applied,
         category_id: null,
         goal_id: null,
         debt_id: id,
-        occurred_on: new Date().toISOString().slice(0, 10),
-        note: `Remboursement : ${debt?.title ?? 'dette'}`,
+        occurred_on: occurred_on || todayISO(),
+        note: payment.settles
+          ? `Dette soldée : ${debt?.title ?? 'dette'}`
+          : `Remboursement partiel : ${debt?.title ?? 'dette'}`,
         recurrence: 'none',
         parent_tx_id: null,
         income_kind: null,
       });
       if (txError) throw new Error(txError.message);
+      return payment;
     },
+  };
+}
+
+export function useRepayDebt(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    ...repayDebtMutationOptions(userId),
     onSuccess: () => invalidate(userId),
   });
 }
