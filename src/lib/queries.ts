@@ -367,12 +367,11 @@ async function shiftLinkedAmounts(
     if (debt) {
       const current = Number(debt.balance) || 0;
       const next = direction === 'back' ? current + amount : Math.max(0, current - amount);
-      const patch: Record<string, unknown> = { balance: next };
-      // Même règle qu'au remboursement : une dette soldée ne garde pas de mensualité.
-      if (direction === 'again' && next === 0) patch.monthly_payment = 0;
+      // La mensualité est conservée : la dette redevient active telle quelle si
+      // le remboursement est supprimé, et l'archivage suit le solde en base.
       const { error: updateError } = await supabase
         .from('debts')
-        .update(patch)
+        .update({ balance: next })
         .eq('id', tx.debt_id);
       if (updateError) throw new Error(updateError.message);
     }
@@ -850,10 +849,7 @@ export function useContributeGoal(userId: string | undefined) {
         const remaining = Math.max(0, Number(debt?.balance ?? 0) - amount);
         const { error: updateError } = await supabase
           .from('debts')
-          .update({
-            balance: remaining,
-            monthly_payment: remaining === 0 ? 0 : Number(debt?.monthly_payment ?? 0),
-          })
+          .update({ balance: remaining })
           .eq('id', debtId);
         if (updateError) throw new Error(updateError.message);
       }

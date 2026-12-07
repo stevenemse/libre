@@ -388,6 +388,14 @@ export default function Save() {
   const debtRatio = debtToIncomeRatio(derived.debtMonthly, incomeForRatio);
   const activeDebts = data.debts.filter((debt) => !debt.archived);
   const archivedDebts = data.debts.filter((debt) => debt.archived);
+  const archivedLoans = archivedDebts.filter((debt) => debt.direction === 'owed_by_me').length;
+  const archivedReceivables = archivedDebts.length - archivedLoans;
+  const archivedTitle =
+    archivedLoans > 0 && archivedReceivables > 0
+      ? 'Archivées'
+      : archivedReceivables > 0
+        ? 'Créances encaissées'
+        : 'Dettes soldées';
   const orderedDebts = debtPayoffOrder(activeDebts, payoffStrategy);
   const cashflow = monthlyCashflow(
     derived.selected.income,
@@ -1195,7 +1203,7 @@ export default function Save() {
             {archivedDebts.length > 0 ? (
               <div className="card mt-3 p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="label">Dettes soldées</p>
+                  <p className="label">{archivedTitle}</p>
                   <span className="text-[12px] text-mist">
                     {archivedDebts.length} archivée{archivedDebts.length > 1 ? 's' : ''}
                   </span>
@@ -1211,7 +1219,7 @@ export default function Save() {
                       />
                       <span className="min-w-0 flex-1 truncate font-medium">{debt.title}</span>
                       <span className="shrink-0 text-[12px] font-medium text-accent-text">
-                        Soldée
+                        {debt.direction === 'owed_by_me' ? 'Soldée' : 'Encaissée'}
                       </span>
                       <button
                         type="button"
@@ -1229,8 +1237,9 @@ export default function Save() {
                   ))}
                 </ul>
                 <p className="mt-2 text-[12px] leading-relaxed text-mist">
-                  Une dette remboursée quitte la liste active et reste ici avec son historique de
-                  remboursements : elle ne pèse plus sur ta marge ni sur tes besoins du mois.
+                  Une dette remboursée ou une créance encaissée quitte la liste active et reste ici
+                  avec son historique. Elle ne pèse plus sur ta marge ni sur tes besoins du mois, et
+                  redevient active si tu supprimes un remboursement ou un encaissement.
                 </p>
               </div>
             ) : null}

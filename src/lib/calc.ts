@@ -62,7 +62,9 @@ export function pocketAmounts(savingsAmount: number, allocation: Allocation) {
 /** Total des mensualités des dettes que je dois (engagement récurrent). */
 export function debtMonthlyTotal(debts: Debt[]): number {
   return debts
-    .filter((debt) => debt.direction === 'owed_by_me')
+    // Une dette soldée garde sa mensualité en base pour pouvoir redevenir active
+    // si un remboursement est supprimé, mais elle ne pèse plus sur la marge.
+    .filter((debt) => debt.direction === 'owed_by_me' && num(debt.balance) > 0)
     .reduce((sum, debt) => sum + Math.max(0, num(debt.monthly_payment)), 0);
 }
 

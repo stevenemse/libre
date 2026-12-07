@@ -461,6 +461,10 @@ describe('dettes et patrimoine net', () => {
     expect(debtMonthlyTotal(debts)).toBe(50_000);
   });
 
+  it('ignore la mensualité conservée d’une dette soldée', () => {
+    expect(debtMonthlyTotal([debt({ balance: 0, monthly_payment: 50_000 })])).toBe(0);
+  });
+
   it('sépare le solde dû des créances', () => {
     expect(debtBalanceTotal(debts)).toBe(500_000);
     expect(receivableTotal(debts)).toBe(75_000);
