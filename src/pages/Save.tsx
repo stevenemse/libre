@@ -16,12 +16,16 @@ import { useAuth } from '../lib/auth';
 import {
   useAddGoal,
   useAddSavings,
+  useCategorizeTransactions,
+  useCloseMonth,
+  useCollectReceivable,
   useContributeGoal,
   useDeleteDebt,
   useDeleteGoal,
   useDeleteSaving,
   useDeleteTransaction,
   useMoveSavings,
+  useMoveSavingsBack,
   useRepayDebt,
   useRestoreTransaction,
   useSaveDebt,
@@ -42,6 +46,7 @@ import {
 import { currencyLabel, formatAmount, formatDate, formatPercent, todayISO } from '../lib/format';
 import {
   coachMessage,
+  confirmedSavings,
   currentMonthKey,
   debtBalanceTotal,
   debtMonthlyTotal,
@@ -49,6 +54,8 @@ import {
   debtRepaymentPlan,
   debtToIncomeRatio,
   goalProgress,
+  isMonthClosed,
+  monthClosureSeries,
   monthLabel,
   monthlyCashflow,
   monthlySummaries,
@@ -62,6 +69,7 @@ import {
   shortMonthLabel,
 } from '../lib/calc';
 import { categoryIcon } from '../lib/icons';
+import { suggestCategoryId, uncategorizedExpenses } from '../lib/categorize';
 import {
   applyDebtPayment,
   debtCounterparties,
@@ -239,6 +247,10 @@ export default function Save() {
   const addSavings = useAddSavings(userId);
   const deleteSaving = useDeleteSaving(userId);
   const moveSavings = useMoveSavings(userId);
+  const moveSavingsBack = useMoveSavingsBack(userId);
+  const collectReceivable = useCollectReceivable(userId);
+  const closeMonth = useCloseMonth(userId);
+  const categorize = useCategorizeTransactions(userId);
   const [goalOpen, setGoalOpen] = useState(false);
   const [goalName, setGoalName] = useState('');
   const [goalTarget, setGoalTarget] = useState('');
@@ -248,6 +260,7 @@ export default function Save() {
   const [goalError, setGoalError] = useState<string | null>(null);
   const [funding, setFunding] = useState<Goal | null>(null);
   const [fundAmount, setFundAmount] = useState('');
+  const [fundSource, setFundSource] = useState<'new' | 'pot'>('new');
   const [fundError, setFundError] = useState<string | null>(null);
   const [month, setMonth] = useState(currentMonthKey());
   const [filter, setFilter] = useState<'all' | TxType>('all');
@@ -280,6 +293,15 @@ export default function Save() {
   const [transferAmount, setTransferAmount] = useState('');
   const [transferDate, setTransferDate] = useState(todayISO());
   const [transferError, setTransferError] = useState<string | null>(null);
+  const [recoverOpen, setRecoverOpen] = useState(false);
+  const [recoverTarget, setRecoverTarget] = useState('emergency');
+  const [recoverAmount, setRecoverAmount] = useState('');
+  const [recoverDate, setRecoverDate] = useState(todayISO());
+  const [recoverError, setRecoverError] = useState<string | null>(null);
+  const [collecting, setCollecting] = useState<Debt | null>(null);
+  const [collectAmount, setCollectAmount] = useState('');
+  const [collectDate, setCollectDate] = useState(todayISO());
+  const [collectError, setCollectError] = useState<string | null>(null);
 
   const counterparties = useMemo(
     () => debtCounterparties(data?.debts ?? [], debtDirection),
@@ -364,6 +386,11 @@ export default function Save() {
       savingsTotal: savingsTotal(ledger.pot, data.emergency.amount_saved, data.goals),
       netAssets: netWorth(assetsValue, data.debts),
       netWorthHistory: netWorthHistory(data.transactions, data.debts, assetsValue),
+      confirmed: confirmedSavings(
+        savingsTotal(ledger.pot, num(data.emergency.amount_saved), data.goals),
+        data.savings ?? []
+      ),
+      monthClosed: isMonthClosed(month),
     };
   }, [data, month, filter]);
 
@@ -379,7 +406,8 @@ export default function Save() {
     derived.selected.income,
     derived.selected.spent,
     rate,
-    num(data.profile.savings_rate_goal)
+    num(data.profile.savings_rate_goal),
+    !derived.monthClosed
   );
   const overBudget = derived.selected.spent > derived.selected.income && derived.selected.income > 0;
   const months = [...derived.summaries].reverse();
@@ -402,6 +430,25 @@ export default function Save() {
     derived.selected.spent,
     derived.selected.debtPayments
   );
+
+  const recoverGoal = data.goals.find((goal) => goal.id === recoverTarget) ?? null;
+  const goalAvailable = recoverGoal ? num(recoverGoal.current_amount) : 0;
+
+  const closureSeries = monthClosureSeries(data.closures ?? []);
+  const closuresByMonth = [...(data.closures ?? [])].sort((a, b) =>
+    a.month_key.localeCompare(b.month_key)
+  );
+  const latestClosure = closuresByMonth[closuresByMonth.length - 1] ?? null;
+  const previousClosure =
+    closuresByMonth.length > 1 ? closuresByMonth[closuresByMonth.length - 2] : null;
+  const closureDelta =
+    latestClosure && previousClosure
+      ? num(latestClosure.savings) - num(previousClosure.savings)
+      : null;
+  const uncategorized = uncategorizedExpenses(derived.monthTransactions, month);
+  const suggestions = uncategorized
+    .map((tx) => ({ id: tx.id, categoryId: suggestCategoryId(tx.note, data.categories) }))
+    .filter((item): item is { id: string; categoryId: string } => Boolean(item.categoryId));
 
   const parseAmount = (value: string) =>
     Number.parseFloat(value.replace(/\s/g, '').replace(',', '.')) || 0;
@@ -580,12 +627,78 @@ export default function Save() {
       setFundError('Saisis un montant supérieur à zéro.');
       return;
     }
+    if (fundSource === 'pot' && amount > derived.savingsPot) {
+      setFundError(`Ton pot libre est de ${formatAmount(derived.savingsPot, currency)}.`);
+      return;
+    }
     try {
-      await contributeGoal.mutateAsync({ id: funding.id, amount });
+      // Un seul geste, deux sources : de l'argent neuf (il sort du reste à vivre)
+      // ou de l'argent déjà mis de côté (il change juste de compartiment).
+      if (fundSource === 'pot') {
+        await moveSavings.mutateAsync({
+          targetKind: 'goal',
+          targetId: funding.id,
+          amount,
+          occurredOn: todayISO(),
+        });
+      } else {
+        await contributeGoal.mutateAsync({ id: funding.id, amount });
+      }
       setFunding(null);
       setFundAmount('');
     } catch (err) {
       setFundError(err instanceof Error ? err.message : 'Enregistrement impossible.');
+    }
+  };
+
+  const submitRecover = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setRecoverError(null);
+    const amount = parseAmount(recoverAmount);
+    if (amount <= 0) {
+      setRecoverError('Saisis un montant supérieur à zéro.');
+      return;
+    }
+    const available = recoverTarget === 'emergency' ? derived.emergencySaved : goalAvailable;
+    if (amount > available) {
+      setRecoverError(`Il n'y a que ${formatAmount(available, currency)} sur ce compartiment.`);
+      return;
+    }
+    try {
+      await moveSavingsBack.mutateAsync({
+        targetKind: recoverTarget === 'emergency' ? 'emergency' : 'goal',
+        targetId: recoverTarget === 'emergency' ? null : recoverTarget,
+        amount,
+        occurredOn: recoverDate || todayISO(),
+      });
+      setRecoverOpen(false);
+      setRecoverAmount('');
+    } catch (err) {
+      setRecoverError(err instanceof Error ? err.message : 'Transfert impossible.');
+    }
+  };
+
+  const submitCollect = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setCollectError(null);
+    if (!collecting) return;
+    const amount = parseAmount(collectAmount);
+    const balance = num(collecting.balance);
+    if (amount <= 0) {
+      setCollectError('Saisis un montant supérieur à zéro.');
+      return;
+    }
+    try {
+      await collectReceivable.mutateAsync({
+        id: collecting.id,
+        amount: Math.min(amount, balance),
+        occurredOn: collectDate || todayISO(),
+      });
+      setCollecting(null);
+      setCollectAmount('');
+      setCollectDate(todayISO());
+    } catch (err) {
+      setCollectError(err instanceof Error ? err.message : 'Enregistrement impossible.');
     }
   };
 
@@ -627,7 +740,19 @@ export default function Save() {
         <section className="card p-5 sm:p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <p className="label">{monthLabel(month)}</p>
+              <p className="label flex items-center gap-2">
+                {monthLabel(month)}
+                <span
+                  className={cn(
+                    'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                    derived.monthClosed
+                      ? 'bg-accent/12 text-accent-text'
+                      : 'bg-slate2 text-mist'
+                  )}
+                >
+                  {derived.monthClosed ? 'Mois clos' : 'Provisoire'}
+                </span>
+              </p>
               <p className="num mt-2 text-[38px] font-semibold leading-none">
                 {formatAmount(derived.selected.savings, currency)}
                 <span className="ml-2 text-[14px] font-medium text-mist">
@@ -639,6 +764,15 @@ export default function Save() {
                   ? `${formatPercent(rate)} de tes revenus, objectif ${Math.round(goalRate * 100)} %`
                   : 'Aucun revenu sur ce mois'}
               </p>
+              {derived.monthClosed ? (
+                <p className="mt-1 text-[12px] font-medium text-accent-text">
+                  {rate >= goalRate ? 'Objectif atteint sur ce mois clos.' : 'Mois clos, écart définitif avec ton objectif.'}
+                </p>
+              ) : (
+                <p className="mt-1 text-[12px] text-mist">
+                  Verdict provisoire : le mois n'est pas terminé, tout peut encore bouger.
+                </p>
+              )}
             </div>
             <IconCircle icon={Wallet} tone="accent" />
           </div>
@@ -688,6 +822,94 @@ export default function Save() {
         </section>
       </div>
 
+      <section className="card p-5 sm:p-6" aria-labelledby="closure-title">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="label">Clôture mensuelle</p>
+            <h2 id="closure-title" className="mt-1 text-[18px]">
+              {closureSeries.pendingMonth
+                ? `Clore ${monthLabel(closureSeries.pendingMonth)}`
+                : latestClosure
+                  ? `${monthLabel(latestClosure.month_key)} est clos`
+                  : 'Rien à clore pour le moment'}
+            </h2>
+            <p className="mt-1 max-w-[62ch] text-[13px] text-mist">
+              {closureSeries.pendingMonth
+                ? 'Le mois est terminé. Fige son résumé : il devient ton chiffre définitif, comparé au mois précédent.'
+                : latestClosure
+                  ? 'Ce résumé est figé : il ne bougera plus, même si une dépense oubliée est saisie plus tard.'
+                  : 'Le mois en cours se clôturera de lui-même à la fin du mois.'}
+            </p>
+          </div>
+          {closureSeries.pendingMonth ? (
+            <button
+              type="button"
+              className="btn btn-primary h-11 text-[13px]"
+              disabled={closeMonth.isPending}
+              onClick={() => closeMonth.mutate(closureSeries.pendingMonth as string)}
+            >
+              <CheckCircle2 size={15} strokeWidth={2} /> Clôturer{' '}
+              {monthLabel(closureSeries.pendingMonth)}
+            </button>
+          ) : latestClosure ? (
+            <span className="pill">Clos le {formatDate(latestClosure.closed_at.slice(0, 10))}</span>
+          ) : null}
+        </div>
+        {closeMonth.error ? (
+          <p className="mt-2 text-[12px] text-coral-text">{closeMonth.error.message}</p>
+        ) : null}
+        {latestClosure ? (
+          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div>
+              <dt className="label">Épargné</dt>
+              <dd className="num mt-1 text-[17px] font-semibold">
+                {formatAmount(num(latestClosure.savings), currency)}
+              </dd>
+            </div>
+            <div>
+              <dt className="label">Taux</dt>
+              <dd className="num mt-1 text-[17px] font-semibold">
+                {formatPercent(num(latestClosure.savings_rate))}
+              </dd>
+            </div>
+            <div>
+              <dt className="label">Revenus</dt>
+              <dd className="num mt-1 text-[17px] font-semibold">
+                {formatAmount(num(latestClosure.income), currency)}
+              </dd>
+            </div>
+            <div>
+              <dt className="label">Épargne confirmée</dt>
+              <dd className="num mt-1 text-[17px] font-semibold">
+                {formatAmount(num(latestClosure.confirmed_savings), currency)}
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+        {closureDelta !== null && previousClosure ? (
+          <p className="mt-3 text-[12px] text-mist">
+            <span className="font-semibold text-ink">
+              {closureDelta >= 0 ? '+' : '−'}
+              {formatAmount(Math.abs(closureDelta), currency)}
+            </span>{' '}
+            par rapport à {monthLabel(previousClosure.month_key)} (
+            {formatAmount(num(previousClosure.savings), currency)} épargnés).
+          </p>
+        ) : null}
+        {closuresByMonth.length > 0 ? (
+          <div className="mt-4 flex flex-wrap items-center gap-1.5">
+            {closuresByMonth.slice(-6).map((closure) => (
+              <span key={closure.month_key} className="pill">
+                {shortMonthLabel(closure.month_key)} · {formatAmount(num(closure.savings), currency)}
+              </span>
+            ))}
+            {closureSeries.streak >= 2 ? (
+              <span className="pill">{closureSeries.streak} mois clos d’affilée</span>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
       <section className="card p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -705,6 +927,15 @@ export default function Save() {
                     Math.abs(derived.savingsMonthNet),
                     currency
                   )} mis de côté ce mois`}
+            </p>
+            <p className="mt-2 text-[12px] text-mist">
+              <span className="font-semibold text-snow">
+                {formatAmount(derived.confirmed.confirmed, currency)} confirmés
+              </span>{' '}
+              — ce qui tenait déjà il y a {derived.confirmed.days} jours.{' '}
+              {derived.confirmed.recent > 0
+                ? `${formatAmount(derived.confirmed.recent, currency)} trop récents pour être acquis.`
+                : 'Rien d’arrivé trop récemment.'}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -754,6 +985,25 @@ export default function Save() {
                   Reprendre
                 </button>
               </>
+            ) : null}
+            {derived.emergencySaved > 0 || derived.goalsSaved > 0 ? (
+              <button
+                type="button"
+                className="btn btn-secondary h-11 text-[13px]"
+                onClick={() => {
+                  setRecoverTarget(
+                    derived.emergencySaved > 0
+                      ? 'emergency'
+                      : (data.goals.find((goal) => num(goal.current_amount) > 0)?.id ?? 'emergency')
+                  );
+                  setRecoverAmount('');
+                  setRecoverDate(todayISO());
+                  setRecoverError(null);
+                  setRecoverOpen(true);
+                }}
+              >
+                Récupérer
+              </button>
             ) : null}
           </div>
         </div>
@@ -942,6 +1192,7 @@ export default function Save() {
                     onClick={() => {
                       setFunding(goal);
                       setFundAmount('');
+                      setFundSource(derived.savingsPot > 0 ? 'pot' : 'new');
                       setFundError(null);
                     }}
                   >
@@ -1193,6 +1444,20 @@ export default function Save() {
                         <Wallet size={14} strokeWidth={2} />
                         Rembourser
                       </button>
+                    ) : !owedByMe && num(debt.balance) > 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost mt-3 h-11 w-full text-[13px] text-accent-text"
+                        onClick={() => {
+                          setCollecting(debt);
+                          setCollectAmount(String(num(debt.balance)));
+                          setCollectDate(todayISO());
+                          setCollectError(null);
+                        }}
+                      >
+                        <Wallet size={14} strokeWidth={2} />
+                        Encaisser
+                      </button>
                     ) : null}
                   </li>
                 );
@@ -1287,6 +1552,36 @@ export default function Save() {
           </div>
         </div>
 
+        {uncategorized.length > 0 ? (
+          <div className="card mb-3 flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="min-w-0">
+              <p className="text-[14px] font-medium">
+                {uncategorized.length} dépense{uncategorized.length > 1 ? 's' : ''} sans catégorie
+                {month === currentMonthKey() ? ' ce mois' : ' sur ce mois'}
+              </p>
+              <p className="mt-1 text-[12px] text-mist">
+                Sans catégorie, elles faussent besoins, envies et conseils. Libre devine la
+                catégorie à partir de la note.
+              </p>
+            </div>
+            {suggestions.length > 0 ? (
+              <button
+                type="button"
+                className="btn btn-secondary h-11 text-[13px]"
+                disabled={categorize.isPending}
+                onClick={() => categorize.mutate(suggestions)}
+              >
+                Catégoriser automatiquement ({suggestions.length})
+              </button>
+            ) : (
+              <p className="text-[12px] text-mist">Aucune note reconnaissable.</p>
+            )}
+            {categorize.error ? (
+              <p className="w-full text-[12px] text-coral-text">{categorize.error.message}</p>
+            ) : null}
+          </div>
+        ) : null}
+
         {derived.monthTransactions.length === 0 ? (
           <EmptyState
             icon={Receipt}
@@ -1318,6 +1613,26 @@ export default function Save() {
                         <ArrowUpRight size={12} aria-hidden="true" />
                       )}
                       {formatDate(tx.occurred_on)} · {category?.name ?? 'Sans catégorie'}
+                      {!category && tx.type === 'expense' && !tx.debt_id && !tx.goal_id
+                        ? (() => {
+                            const suggestedId = suggestCategoryId(tx.note, data.categories);
+                            const suggested = data.categories.find((item) => item.id === suggestedId);
+                            if (!suggested) return null;
+                            return (
+                              <button
+                                type="button"
+                                className="pill"
+                                disabled={categorize.isPending}
+                                onClick={() =>
+                                  categorize.mutate([{ id: tx.id, categoryId: suggested.id }])
+                                }
+                                aria-label={`Catégoriser ${tx.note || 'cette dépense'} en ${suggested.name}`}
+                              >
+                                → {suggested.name}
+                              </button>
+                            );
+                          })()
+                        : null}
                       {tx.type === 'income' && tx.income_kind
                         ? ` · revenu ${INCOME_KIND_LABEL[tx.income_kind]}`
                         : ''}
@@ -1487,6 +1802,39 @@ export default function Save() {
               onChange={(event) => setFundAmount(event.target.value)}
               placeholder="0"
             />
+          </div>
+          <div>
+            <span className="field-label">Source</span>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="pill"
+                aria-pressed={fundSource === 'new'}
+                onClick={() => {
+                  setFundSource('new');
+                  setFundError(null);
+                }}
+              >
+                Nouvel argent
+              </button>
+              <button
+                type="button"
+                className="pill"
+                aria-pressed={fundSource === 'pot'}
+                onClick={() => {
+                  setFundSource('pot');
+                  setFundError(null);
+                }}
+                disabled={derived.savingsPot <= 0}
+              >
+                Pot libre ({formatAmount(derived.savingsPot, currency)})
+              </button>
+            </div>
+            <p className="label mt-1">
+              {fundSource === 'pot'
+                ? "L'argent change de compartiment : ton épargne totale ne bouge pas."
+                : 'Cet argent sort de ton reste à vivre et devient de l’épargne.'}
+            </p>
           </div>
           <FieldError>{fundError}</FieldError>
           <button
@@ -1793,6 +2141,137 @@ export default function Save() {
               : repayPreview?.settles
                 ? 'Solder la dette'
                 : 'Enregistrer le versement'}
+          </button>
+        </form>
+      </Sheet>
+
+      <Sheet
+        open={recoverOpen}
+        onClose={() => setRecoverOpen(false)}
+        title="Récupérer de l'épargne"
+        subtitle="L'argent revient sur le pot libre : ton total d'épargne ne change pas."
+      >
+        <form onSubmit={submitRecover} className="space-y-4">
+          <div>
+            <label htmlFor="recover-amount" className="field-label">
+              Montant
+            </label>
+            <input
+              id="recover-amount"
+              className="field h-16 text-[24px] font-semibold"
+              inputMode="decimal"
+              value={recoverAmount}
+              onChange={(event) => {
+                setRecoverAmount(event.target.value);
+                setRecoverError(null);
+              }}
+              placeholder="0"
+            />
+          </div>
+          <div>
+            <label htmlFor="recover-source" className="field-label">
+              Depuis
+            </label>
+            <select
+              id="recover-source"
+              className="field"
+              value={recoverTarget}
+              onChange={(event) => setRecoverTarget(event.target.value)}
+            >
+              {derived.emergencySaved > 0 ? (
+                <option value="emergency">
+                  Fonds d’urgence · {formatAmount(derived.emergencySaved, currency)}
+                </option>
+              ) : null}
+              {data.goals
+                .filter((goal) => num(goal.current_amount) > 0)
+                .map((goal) => (
+                  <option key={goal.id} value={goal.id}>
+                    Objectif · {goal.name} ({formatAmount(num(goal.current_amount), currency)})
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="recover-date" className="field-label">
+              Date
+            </label>
+            <input
+              id="recover-date"
+              type="date"
+              className="field"
+              value={recoverDate}
+              max={todayISO()}
+              onChange={(event) => setRecoverDate(event.target.value)}
+            />
+          </div>
+          <FieldError>{recoverError}</FieldError>
+          <button
+            type="submit"
+            className="btn btn-primary w-full"
+            disabled={moveSavingsBack.isPending}
+          >
+            {moveSavingsBack.isPending ? 'Transfert…' : 'Récupérer sur le pot'}
+          </button>
+        </form>
+      </Sheet>
+
+      <Sheet
+        open={Boolean(collecting)}
+        onClose={() => setCollecting(null)}
+        title="Encaisser une créance"
+        subtitle={
+          collecting
+            ? `${collecting.title} · ${formatAmount(num(collecting.balance), currency)} à recevoir`
+            : undefined
+        }
+      >
+        <form onSubmit={submitCollect} className="space-y-4">
+          <div>
+            <label htmlFor="collect-amount" className="field-label">
+              Montant reçu
+            </label>
+            <input
+              id="collect-amount"
+              className="field h-16 text-[24px] font-semibold"
+              inputMode="decimal"
+              value={collectAmount}
+              onChange={(event) => {
+                setCollectAmount(event.target.value);
+                setCollectError(null);
+              }}
+              placeholder="0"
+            />
+            {collecting ? (
+              <button
+                type="button"
+                className="pill mt-2"
+                onClick={() => setCollectAmount(String(num(collecting.balance)))}
+              >
+                Tout encaisser
+              </button>
+            ) : null}
+          </div>
+          <div>
+            <label htmlFor="collect-date" className="field-label">
+              Date de l'encaissement
+            </label>
+            <input
+              id="collect-date"
+              type="date"
+              className="field"
+              value={collectDate}
+              max={todayISO()}
+              onChange={(event) => setCollectDate(event.target.value)}
+            />
+          </div>
+          <FieldError>{collectError}</FieldError>
+          <button
+            type="submit"
+            className="btn btn-primary w-full"
+            disabled={collectReceivable.isPending}
+          >
+            {collectReceivable.isPending ? 'Enregistrement…' : 'Encaisser'}
           </button>
         </form>
       </Sheet>

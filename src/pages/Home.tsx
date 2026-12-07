@@ -16,7 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
-import { useWorkspace } from '../lib/queries';
+import { useAddSavings, useWorkspace } from '../lib/queries';
 import { useTxSheet } from '../components/AppShell';
 import {
   Alert,
@@ -27,9 +27,18 @@ import {
   SectionTitle,
   cn,
 } from '../components/ui';
-import { currencyLabel, formatAmount, formatDay, formatPercent, initials } from '../lib/format';
 import {
+  currencyLabel,
+  formatAmount,
+  formatDay,
+  formatPercent,
+  initials,
+  todayISO,
+} from '../lib/format';
+import {
+  cashRunway,
   coachMessage,
+  confirmedSavings,
   currentMonthKey,
   debtBalanceTotal,
   debtMonthlyTotal,
@@ -37,7 +46,11 @@ import {
   emergencyTarget,
   freedomCapital,
   incomeMedian,
+  incomeSmoothing,
+  isMonthClosed,
+  monthClosureSeries,
   monthLabel,
+  nextIncomeDate,
   monthlySummaries,
   netWorth,
   num,
@@ -45,6 +58,8 @@ import {
   pocketAmounts,
   savingsRate,
   savingsLedger,
+  savingsTotal,
+  smoothingEnvelope,
   monthlyCashflow,
   weeklyReview,
 } from '../lib/calc';
@@ -74,6 +89,7 @@ export default function Home() {
   const { data } = useWorkspace(userId);
   const { open: openTx } = useTxSheet();
   const [revealed, setRevealed] = useState(false);
+  const addSavings = useAddSavings(userId);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setRevealed(true), 220);
@@ -187,7 +203,14 @@ export default function Home() {
   if (!data || !derived || !game) return null;
 
   const currency = data.profile.currency;
-  const coach = coachMessage(derived.income, derived.spent, derived.rate, num(data.profile.savings_rate_goal));
+  const monthClosed = isMonthClosed(derived.monthKey);
+  const coach = coachMessage(
+    derived.income,
+    derived.spent,
+    derived.rate,
+    num(data.profile.savings_rate_goal),
+    !monthClosed
+  );
   const goalRate = num(data.profile.savings_rate_goal) / 100;
   const rateProgress = goalRate > 0 ? derived.rate / goalRate : 0;
   const firstName = data.profile.first_name || session?.user.email?.split('@')[0] || '';
@@ -198,6 +221,56 @@ export default function Home() {
       .reduce((sum, goal) => sum + num(goal.current_amount), 0)
   );
   const emergencyProgress = derived.emergencyGoal > 0 ? emergencySaved / derived.emergencyGoal : 0;
+  const stockTotal = savingsTotal(derived.savingsPot, emergencySaved, data.goals);
+  const confirmed = confirmedSavings(stockTotal, data.savings ?? []);
+  const setAsideNet = (data.savings ?? [])
+    .filter((movement) => movement.occurred_on.slice(0, 7) === derived.monthKey)
+    .reduce(
+      (sum, movement) =>
+        sum + (movement.kind === 'set_aside' ? num(movement.amount) : -num(movement.amount)),
+      0
+    );
+  const nextIncome = nextIncomeDate(data.transactions);
+  const runway = cashRunway(
+    {
+      income: derived.income,
+      spent: derived.spent,
+      outflows: derived.debtPayments + derived.savingsOut + setAsideNet,
+    },
+    new Date(),
+    nextIncome
+  );
+  const smoothing = incomeSmoothing(derived.summaries);
+  const envelope = smoothingEnvelope(data.savings ?? []);
+  const closures = monthClosureSeries(data.closures ?? []);
+  const lastClosure = closures.lastMonth
+    ? (data.closures ?? []).find((closure) => closure.month_key === closures.lastMonth) ?? null
+    : null;
+  const expectedExcess = Math.max(0, smoothing.excess - envelope.savedThisMonth);
+  const leanGap =
+    smoothing.baseline > 0 && derived.income > 0
+      ? Math.max(0, smoothing.baseline - derived.income)
+      : 0;
+  const cushionUse = Math.min(
+    envelope.balance,
+    Math.max(0, leanGap - envelope.usedThisMonth)
+  );
+  const topUpEnvelope = () =>
+    addSavings.mutate({
+      kind: 'set_aside',
+      amount: expectedExcess,
+      occurred_on: todayISO(),
+      note: `Coussin de lissage : excédent de ${monthLabel(derived.monthKey)}`,
+      target_kind: 'smoothing',
+    });
+  const useCushion = () =>
+    addSavings.mutate({
+      kind: 'withdraw',
+      amount: cushionUse,
+      occurred_on: todayISO(),
+      note: `Coussin de lissage : mois creux de ${monthLabel(derived.monthKey)}`,
+      target_kind: 'smoothing',
+    });
   const allocationTotal =
     num(data.allocation.pct_subsistence) +
     num(data.allocation.pct_assets) +
@@ -276,6 +349,10 @@ export default function Home() {
                   ton épargne ({formatAmount(derived.savingsPot, currency)} disponible).
                 </p>
               ) : null}
+              <p className="mt-1 text-[12px] text-ink/75">
+                {formatAmount(confirmed.confirmed, currency)} d'épargne confirmée
+                {confirmed.days > 0 ? ` (tenue depuis plus de ${confirmed.days} jours)` : ''}.
+              </p>
               {derived.hasVariableIncome && derived.variableBase.median > 0 ? (
                 <p className="mt-1 text-[12px] text-ink/75">
                   Revenus variables : base de calcul{' '}
@@ -299,7 +376,9 @@ export default function Home() {
               <span>Objectif {Math.round(goalRate * 100)} %</span>
               <span>
                 {derived.rate >= goalRate
-                  ? 'Objectif atteint'
+                  ? monthClosed
+                    ? 'Objectif atteint'
+                    : 'En bonne voie · provisoire'
                   : `Encore ${Math.round((goalRate - derived.rate) * 100)} pts`}
               </span>
             </div>
@@ -390,6 +469,102 @@ export default function Home() {
       {/* Le parcours vient après l'argent réel : l'épargne et le fonds d'urgence
           d'abord, la progression ensuite. */}
       <GameCard stats={game} userId={userId} onAddTransaction={() => openTx('expense')} />
+
+      <section className="card p-5 sm:p-6" aria-labelledby="runway-title">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="label">Reste à vivre</p>
+            <p id="runway-title" className="num mt-2 text-[30px] font-semibold leading-none">
+              {formatAmount(Math.max(0, runway.remaining), currency)}
+              <span className="ml-2 text-[13px] font-medium text-mist">
+                {currencyLabel(currency)}
+              </span>
+            </p>
+            <p className="mt-2 text-[13px] text-mist">
+              {runway.remaining > 0
+                ? `${formatAmount(runway.perDay, currency)} par jour jusqu'au ${formatDay(runway.horizon)}${runway.untilNextIncome ? ' (prochain revenu)' : ' (fin de mois)'} · ${runway.daysLeft} jour${runway.daysLeft > 1 ? 's' : ''}`
+                : 'Ce qui est saisi dépasse les revenus du mois : reprends sur ton épargne ou réduis une dépense.'}
+            </p>
+          </div>
+          <IconCircle icon={CalendarDays} tone="accent" />
+        </div>
+        <p className="mt-3 text-[12px] leading-relaxed text-mist">
+          Revenus du mois moins les dépenses, les remboursements et ce que tu as déjà mis de côté.
+          C'est ce que tu peux encore dépenser sans toucher à ton épargne.
+        </p>
+        {smoothing.excess > 0 ? (
+          <div className="mt-4 rounded-2xl bg-accent/8 p-3 text-[13px]">
+            <p className="font-semibold text-accent-text">
+              {formatAmount(smoothing.excess, currency)} au-dessus de ta base de revenus
+            </p>
+            <p className="mt-1 text-mist">
+              Ta base est la médiane de tes {smoothing.months} derniers mois complets (
+              {formatAmount(smoothing.baseline, currency)}). Cet excédent est là pour les mois
+              creux : mets-le dans l'enveloppe plutôt qu'en dépenses.
+            </p>
+            {expectedExcess > 0 ? (
+              <button
+                type="button"
+                className="btn btn-primary mt-3"
+                disabled={addSavings.isPending}
+                onClick={topUpEnvelope}
+              >
+                Mettre {formatAmount(expectedExcess, currency)} dans l'enveloppe
+              </button>
+            ) : (
+              <p className="mt-2 font-medium text-accent-text">
+                Excédent déjà mis de côté ce mois-ci.
+              </p>
+            )}
+          </div>
+        ) : smoothing.baseline > 0 ? (
+          <p className="mt-3 text-[12px] text-mist">
+            Base de revenus : {formatAmount(smoothing.baseline, currency)} (médiane de tes{' '}
+            {smoothing.months} derniers mois complets). Un mois au-dessus alimentera l'enveloppe.
+          </p>
+        ) : null}
+        {envelope.balance > 0 ? (
+          <p className="mt-3 text-[13px]">
+            Enveloppe de lissage :{' '}
+            <span className="num font-semibold">{formatAmount(envelope.balance, currency)}</span>
+            <span className="text-mist">
+              {' '}
+              — de quoi couvrir {formatAmount(envelope.balance, currency)} sur un mois creux.
+            </span>
+          </p>
+        ) : null}
+        {cushionUse > 0 ? (
+          <div className="mt-3 rounded-2xl bg-slate2/70 p-3 text-[13px]">
+            <p className="text-mist">
+              Mois creux : il te manque {formatAmount(leanGap, currency)} par rapport à ta base.
+              L'enveloppe peut en couvrir {formatAmount(cushionUse, currency)}.
+            </p>
+            <button
+              type="button"
+              className="btn btn-ghost mt-2"
+              disabled={addSavings.isPending}
+              onClick={useCushion}
+            >
+              Reprendre {formatAmount(cushionUse, currency)} de l'enveloppe
+            </button>
+          </div>
+        ) : null}
+        {lastClosure ? (
+          <p className="mt-3 border-t border-line pt-3 text-[12px] text-mist">
+            {monthLabel(lastClosure.month_key)} clos :{' '}
+            <span className="font-semibold text-ink">
+              {formatAmount(num(lastClosure.savings), currency)}
+            </span>{' '}
+            épargnés ({formatPercent(num(lastClosure.savings_rate))}) — chiffre figé,{' '}
+            {closures.streak} mois clos d'affilée.
+          </p>
+        ) : null}
+        {closures.pendingMonth ? (
+          <p className="mt-3 text-[12px] text-mist">
+            {monthLabel(closures.pendingMonth)} est terminé et attend sa clôture dans Épargner.
+          </p>
+        ) : null}
+      </section>
 
       <DebtBossCard bosses={game.debtBosses} currency={currency} />
 

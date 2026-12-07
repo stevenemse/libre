@@ -15,6 +15,7 @@ import type {
   Debt,
   EmergencyFund,
   Goal,
+  MonthClosure,
   SavingsMovement,
   NotificationSettings,
   Profile,
@@ -43,6 +44,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     assets,
     debts,
     savings,
+    closures,
     goals,
     simulations,
     tips,
@@ -69,6 +71,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
       .select('*')
       .order('occurred_on', { ascending: false })
       .limit(500),
+    supabase.from('month_closures').select('*').order('month_key'),
     supabase
       .from('goals')
       .select('*')
@@ -92,6 +95,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     assets,
     debts,
     savings,
+    closures,
     goals,
     simulations,
     tips,
@@ -135,6 +139,7 @@ async function loadWorkspace(userId: string): Promise<Workspace> {
     assets: (assets.data ?? []) as Asset[],
     debts: (debts.data ?? []) as Debt[],
     savings: (savings.data ?? []) as SavingsMovement[],
+    closures: (closures.data ?? []) as MonthClosure[],
     goals: (goals.data ?? []) as Goal[],
     simulations: (simulations.data ?? []) as Simulation[],
     tips: (tips.data ?? []) as Tip[],
@@ -703,12 +708,14 @@ export type SavingsInput = {
   amount: number;
   occurred_on: string;
   note: string | null;
+  /** `smoothing` flèche le mouvement vers l'enveloppe de lissage. */
+  target_kind?: 'smoothing' | null;
 };
 
 /** Options pures de la mutation, testables sans React. */
 export function addSavingsMutationOptions(userId: string | undefined) {
   return {
-    mutationFn: async ({ kind, amount, occurred_on, note }: SavingsInput) => {
+    mutationFn: async ({ kind, amount, occurred_on, note, target_kind }: SavingsInput) => {
       if (!userId) throw new Error('Session expirée');
       if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide');
       const { error } = await supabase.from('savings_movements').insert({
@@ -717,6 +724,7 @@ export function addSavingsMutationOptions(userId: string | undefined) {
         amount,
         occurred_on,
         note: note?.trim() || null,
+        target_kind: target_kind ?? null,
       });
       if (error) throw new Error(error.message);
     },
@@ -775,12 +783,97 @@ export function useMoveSavings(userId: string | undefined) {
   });
 }
 
+/** Encaissement d'une créance : revenu + baisse du solde, en une RPC. */
+export function useCollectReceivable(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      amount,
+      occurredOn,
+    }: {
+      id: string;
+      amount: number;
+      occurredOn: string;
+    }) => {
+      if (!userId) throw new Error('Session expirée');
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide');
+      const { error } = await supabase.rpc('collect_receivable', {
+        p_debt_id: id,
+        p_amount: amount,
+        p_occurred_on: occurredOn,
+      });
+      if (error) throw new Error(error.message);
+    },
+    onSuccess: () => invalidate(userId),
+  });
+}
+
+/** Retour d'un compartiment (fonds ou objectif) vers le pot libre. */
+export function useMoveSavingsBack(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({
+      targetKind,
+      targetId,
+      amount,
+      occurredOn,
+    }: SavingsTransfer) => {
+      if (!userId) throw new Error('Session expirée');
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide');
+      if (targetKind === 'goal' && !targetId) throw new Error('Choisis un objectif');
+      const { error } = await supabase.rpc('move_savings_back', {
+        p_target_kind: targetKind,
+        p_target_id: targetKind === 'goal' ? targetId : null,
+        p_amount: amount,
+        p_occurred_on: occurredOn,
+      });
+      if (error) throw new Error(error.message);
+    },
+    onSuccess: () => invalidate(userId),
+  });
+}
+
 export function useDeleteAsset(userId: string | undefined) {
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: async (id: string) => {
       const { error } = await supabase.from('assets').delete().eq('id', id);
       if (error) throw new Error(error.message);
+    },
+    onSuccess: () => invalidate(userId),
+  });
+}
+
+/** Clôture d'un mois terminé : résumé figé une fois pour toutes (RPC). */
+export function useCloseMonth(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async (monthKey: string) => {
+      if (!userId) throw new Error('Session expirée');
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) throw new Error('Mois invalide');
+      const { data, error } = await supabase.rpc('close_month', { p_month: monthKey });
+      if (error) throw new Error(error.message);
+      return data as MonthClosure | null;
+    },
+    onSuccess: () => invalidate(userId),
+  });
+}
+
+/** Re-catégorisation en un tap, seule ou en lot. */
+export function useCategorizeTransactions(userId: string | undefined) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async (updates: { id: string; categoryId: string }[]) => {
+      if (!userId) throw new Error('Session expirée');
+      if (updates.length === 0) return;
+      for (const update of updates) {
+        const { error } = await supabase
+          .from('transactions')
+          .update({ category_id: update.categoryId })
+          .eq('id', update.id);
+        if (error) throw new Error(error.message);
+      }
     },
     onSuccess: () => invalidate(userId),
   });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cashRunway,
   coachMessage,
+  confirmedSavings,
   debtBalanceTotal,
   debtMonthlyTotal,
   debtPayoffOrder,
@@ -13,6 +15,12 @@ import {
   freedomCapital,
   goalProgress,
   incomeMedian,
+  incomeSmoothing,
+  isMonthClosed,
+  monthClosureSeries,
+  nextIncomeDate,
+  previousMonthKey,
+  smoothingEnvelope,
   nextAction,
   weeklyReview,
   monthlySummaries,
@@ -31,7 +39,7 @@ import {
   savings,
   savingsRate,
 } from './calc';
-import type { Allocation, Debt, Transaction } from './types';
+import type { Allocation, Debt, SavingsMovement, Transaction } from './types';
 
 const tx = (patch: Partial<Transaction> & Pick<Transaction, 'occurred_on' | 'amount'>): Transaction => ({
   id: Math.random().toString(36).slice(2),
@@ -633,5 +641,187 @@ describe('coût du crédit et ordre de remboursement', () => {
     const history = netWorthHistory(rows, debts, 100_000, 2, now);
     expect(history[1].value).toBe(50_000);
     expect(history[0].value).toBe(40_000);
+  });
+});
+
+describe('épargne confirmée et clôture', () => {
+  const now = new Date(2026, 11, 7);
+  const movement = (patch: Partial<SavingsMovement>): SavingsMovement => ({
+    id: `s-${Math.random()}`,
+    user_id: 'u',
+    kind: 'set_aside',
+    amount: 10_000,
+    occurred_on: '2026-11-01',
+    note: null,
+    created_at: '',
+    ...patch,
+  });
+
+  it('ne compte pas comme acquise la mise de côté des 30 derniers jours', () => {
+    const result = confirmedSavings(
+      100_000,
+      [
+        movement({ amount: 20_000, occurred_on: '2026-11-01' }), // > 30 jours
+        movement({ amount: 30_000, occurred_on: '2026-12-01' }), // récent
+      ],
+      now
+    );
+    expect(result.recent).toBe(30_000);
+    expect(result.confirmed).toBe(70_000);
+  });
+
+  it('ignore les reprises dans le calcul du récent', () => {
+    const result = confirmedSavings(
+      100_000,
+      [movement({ kind: 'withdraw', amount: 40_000, occurred_on: '2026-12-05' })],
+      now
+    );
+    expect(result.recent).toBe(0);
+    expect(result.confirmed).toBe(100_000);
+  });
+
+  it('clôture un mois une fois le suivant commencé', () => {
+    expect(isMonthClosed('2026-11', now)).toBe(true);
+    expect(isMonthClosed('2026-12', now)).toBe(false);
+  });
+});
+
+describe('reste à vivre et lissage des revenus', () => {
+  it('divise le reste du mois par les jours restants', () => {
+    const runway = cashRunway(
+      { income: 600_000, spent: 400_000, outflows: 100_000 },
+      new Date(2026, 11, 7)
+    );
+    expect(runway.remaining).toBe(100_000);
+    expect(runway.daysLeft).toBe(25);
+    expect(runway.perDay).toBe(4_000);
+    expect(runway.horizon).toBe('2026-12-31');
+  });
+
+  it('peut être négatif quand le mois est dépassé', () => {
+    const runway = cashRunway(
+      { income: 100_000, spent: 150_000, outflows: 0 },
+      new Date(2026, 11, 7)
+    );
+    expect(runway.remaining).toBe(-50_000);
+  });
+
+  it('vit sur la médiane des mois complets et mesure l’excédent', () => {
+    const summary = (month: string, income: number) =>
+      ({ month, income } as Parameters<typeof incomeSmoothing>[0][number]);
+    const smoothing = incomeSmoothing(
+      [
+        summary('2026-09', 500_000),
+        summary('2026-10', 700_000),
+        summary('2026-11', 600_000),
+        summary('2026-12', 900_000),
+      ],
+      new Date(2026, 11, 7)
+    );
+    expect(smoothing.baseline).toBe(600_000);
+    expect(smoothing.months).toBe(3);
+    expect(smoothing.excess).toBe(300_000);
+    expect(smoothing.balance).toBe(300_000);
+  });
+
+  it('projette le prochain revenu mensuel au-delà d’aujourd’hui', () => {
+    const income = tx({
+      type: 'income',
+      amount: 450_000,
+      occurred_on: '2026-12-01',
+      recurrence: 'monthly',
+    });
+    expect(nextIncomeDate([income], new Date(2026, 11, 7))).toBe('2027-01-01');
+    expect(nextIncomeDate([], new Date(2026, 11, 7))).toBeNull();
+  });
+
+  it('arrête le reste à vivre au prochain revenu quand il est connu', () => {
+    const runway = cashRunway(
+      { income: 600_000, spent: 400_000, outflows: 100_000 },
+      new Date(2026, 11, 7),
+      '2026-12-20'
+    );
+    expect(runway.untilNextIncome).toBe(true);
+    expect(runway.horizon).toBe('2026-12-20');
+    expect(runway.daysLeft).toBe(14);
+    expect(runway.perDay).toBeCloseTo(100_000 / 14, 2);
+  });
+
+  it('ne dépasse pas l’échéance quand le prochain revenu est déjà passé', () => {
+    const runway = cashRunway(
+      { income: 0, spent: 0, outflows: 0 },
+      new Date(2026, 11, 7),
+      '2026-12-01'
+    );
+    expect(runway.untilNextIncome).toBe(false);
+    expect(runway.horizon).toBe('2026-12-31');
+  });
+
+  it('renvoie zéro sans mois complet de référence', () => {
+    const smoothing = incomeSmoothing(
+      [{ month: '2026-12', income: 400_000 } as Parameters<typeof incomeSmoothing>[0][number]],
+      new Date(2026, 11, 7)
+    );
+    expect(smoothing.baseline).toBe(0);
+    expect(smoothing.excess).toBe(0);
+  });
+});
+
+describe('enveloppe de lissage et clôtures', () => {
+  const movement = (patch: Partial<SavingsMovement>): SavingsMovement => ({
+    id: `m-${Math.random()}`,
+    user_id: 'u',
+    kind: 'set_aside',
+    amount: 10_000,
+    occurred_on: '2026-10-05',
+    note: null,
+    target_kind: 'smoothing',
+    created_at: '',
+    ...patch,
+  });
+
+  it('mesure ce qui reste dans l’enveloppe après les reprises', () => {
+    const envelope = smoothingEnvelope(
+      [
+        movement({ amount: 40_000, occurred_on: '2026-10-05' }),
+        movement({ kind: 'withdraw', amount: 15_000, occurred_on: '2026-11-10' }),
+        movement({ amount: 20_000, occurred_on: '2026-12-03' }),
+        movement({ amount: 99_000, target_kind: 'goal' }),
+      ],
+      new Date(2026, 11, 7)
+    );
+    expect(envelope).toMatchObject({
+      saved: 60_000,
+      used: 15_000,
+      balance: 45_000,
+      savedThisMonth: 20_000,
+      usedThisMonth: 0,
+    });
+    const withUse = smoothingEnvelope(
+      [movement({ kind: 'withdraw', amount: 8_000, occurred_on: '2026-12-06' })],
+      new Date(2026, 11, 7)
+    );
+    expect(withUse.usedThisMonth).toBe(8_000);
+  });
+
+  it('compte la série de mois clos sans trou', () => {
+    const series = monthClosureSeries(
+      [{ month_key: '2026-09' }, { month_key: '2026-10' }, { month_key: '2026-11' }],
+      new Date(2026, 11, 7)
+    );
+    expect(series.streak).toBe(3);
+    expect(series.lastMonth).toBe('2026-11');
+    expect(series.pendingMonth).toBeNull();
+  });
+
+  it('signale le dernier mois complet encore ouvert', () => {
+    const series = monthClosureSeries([{ month_key: '2026-10' }], new Date(2027, 0, 5));
+    expect(series.pendingMonth).toBe('2026-12');
+    expect(series.streak).toBe(1);
+  });
+
+  it('recule d’un mois en passant l’année', () => {
+    expect(previousMonthKey('2026-01')).toBe('2025-12');
+    expect(previousMonthKey('2026-12')).toBe('2026-11');
   });
 });

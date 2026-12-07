@@ -126,9 +126,24 @@ export interface SavingsMovement {
   amount: number;
   occurred_on: string;
   note: string | null;
-  target_kind?: 'emergency' | 'goal' | null;
+  /** Où l'argent est placé ; `smoothing` = enveloppe de lissage des revenus. */
+  target_kind?: 'emergency' | 'goal' | 'smoothing' | null;
   target_id?: string | null;
   created_at: string;
+}
+
+/** Résumé figé d'un mois clos : ne bouge plus, quoi qu'il arrive après. */
+export interface MonthClosure {
+  id: string;
+  user_id: string;
+  month_key: string;
+  income: number;
+  spent: number;
+  debt_payments: number;
+  savings: number;
+  savings_rate: number;
+  confirmed_savings: number;
+  closed_at: string;
 }
 
 export interface Goal {
@@ -213,6 +228,7 @@ export interface Workspace {
   assets: Asset[];
   debts: Debt[];
   savings: SavingsMovement[];
+  closures: MonthClosure[];
   goals: Goal[];
   simulations: Simulation[];
   tips: Tip[];

@@ -2,6 +2,7 @@ import type {
   Allocation,
   Debt,
   Goal,
+  MonthClosure,
   MonthSummary,
   NeedsBreakdown,
   NextAction,
@@ -409,6 +410,260 @@ export function savingsTotal(
   return round2(num(pot) + num(emergency) + goalsSaved);
 }
 
+/** Un mois est clos dès que le mois suivant a commencé. */
+export function isMonthClosed(monthKey: string, now = new Date()): boolean {
+  return monthKey < currentMonthKey(now);
+}
+
+export interface ConfirmedSavings {
+  total: number;
+  /** Mis de côté il y a moins de 30 jours : trop récent pour être acquis. */
+  recent: number;
+  /** Argent qui tenait déjà il y a 30 jours. */
+  confirmed: number;
+  days: number;
+}
+
+/**
+ * Épargne confirmée : le stock d'épargne moins ce qui a été mis de côté dans les
+ * 30 derniers jours. C'est le test de survie : de l'argent encore là un mois
+ * après être sorti du budget est vraiment épargné.
+ */
+export function confirmedSavings(
+  total: number,
+  movements: SavingsMovement[],
+  now = new Date(),
+  days = 30
+): ConfirmedSavings {
+  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+  const cutoffISO = isoDay(cutoff);
+  let recent = 0;
+  for (const movement of movements) {
+    if (movement.kind !== 'set_aside') continue;
+    if (movement.occurred_on.slice(0, 10) > cutoffISO) recent += num(movement.amount);
+  }
+  const stock = Math.max(0, round2(num(total)));
+  return {
+    total: stock,
+    recent: round2(recent),
+    confirmed: round2(Math.max(0, stock - recent)),
+    days,
+  };
+}
+
+export interface Runway {
+  /** Ce qu'il reste à dépenser d'ici le prochain revenu (ou la fin du mois). */
+  remaining: number;
+  daysLeft: number;
+  perDay: number;
+  horizon: string;
+  /** Vrai quand l'horizon est la prochaine entrée d'argent, pas la fin du mois. */
+  untilNextIncome: boolean;
+}
+
+/**
+ * Reste à vivre : revenus du mois moins ce qui est déjà sorti (dépenses,
+ * remboursements, versements) rapporté aux jours qui restent jusqu'au prochain
+ * revenu attendu, ou à la fin du mois quand aucune date n'est connue.
+ */
+export function cashRunway(
+  input: { income: number; spent: number; outflows: number },
+  now = new Date(),
+  nextIncome: string | null = null
+): Runway {
+  const remaining = round2(num(input.income) - num(input.spent) - num(input.outflows));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let target = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  let untilNextIncome = false;
+  if (nextIncome) {
+    const next = new Date(`${nextIncome}T00:00:00`);
+    if (!Number.isNaN(next.getTime()) && next.getTime() > today.getTime()) {
+      target = next;
+      untilNextIncome = true;
+    }
+  }
+  const daysLeft = Math.max(
+    1,
+    Math.round((target.getTime() - today.getTime()) / 86_400_000) + 1
+  );
+  return {
+    remaining,
+    daysLeft,
+    perDay: round2(remaining / daysLeft),
+    horizon: isoDay(target),
+    untilNextIncome,
+  };
+}
+
+/**
+ * Date du prochain revenu récurrent attendu. On projette chaque revenu mensuel
+ * à partir de sa dernière occurrence jusqu'à dépasser aujourd'hui, et on garde
+ * la plus proche : c'est la prochaine entrée d'argent.
+ */
+export function nextIncomeDate(
+  transactions: Transaction[],
+  now = new Date()
+): string | null {
+  const today = isoDay(now);
+  let next: string | null = null;
+  for (const tx of transactions) {
+    if (tx.type !== 'income' || tx.recurrence !== 'monthly') continue;
+    const day = tx.occurred_on.slice(0, 10);
+    if (day > today) continue;
+    const [year, month, date] = day.split('-').map(Number);
+    for (let step = 1; step <= 24; step += 1) {
+      const projection = isoDay(new Date(year, month - 1 + step, date));
+      if (projection > today) {
+        if (!next || projection < next) next = projection;
+        break;
+      }
+    }
+  }
+  return next;
+}
+
+export interface IncomeSmoothing {
+  /** Médiane des mois complets : le revenu sur lequel on peut compter. */
+  baseline: number;
+  months: number;
+  /** Revenu du mois au-dessus de la base : à ne pas dépenser. */
+  excess: number;
+  /** Cumul des écarts au-dessus de la base : le coussin des mois creux. */
+  balance: number;
+}
+
+/**
+ * Lissage des revenus irréguliers : on vit sur la médiane des mois complets, et
+ * les mois au-dessus d'elle alimentent un coussin pour les mois creux.
+ */
+export function incomeSmoothing(
+  summaries: MonthSummary[],
+  now = new Date(),
+  monthsBack = 3
+): IncomeSmoothing {
+  const currentKey = currentMonthKey(now);
+  const complete = summaries
+    .filter((item) => item.month < currentKey)
+    .slice(-Math.max(1, monthsBack));
+  const values = complete
+    .map((item) => num(item.income))
+    .filter((value) => value > 0)
+    .sort((a, b) => a - b);
+  const middle = Math.floor(values.length / 2);
+  const baseline =
+    values.length === 0
+      ? 0
+      : round2(
+          values.length % 2 === 0
+            ? (values[middle - 1] + values[middle]) / 2
+            : values[middle]
+        );
+  const current = summaries.find((item) => item.month === currentKey);
+  const currentIncome = num(current?.income);
+  const excess = baseline > 0 ? round2(Math.max(0, currentIncome - baseline)) : 0;
+  const balance = baseline > 0
+    ? round2(
+        Math.max(
+          0,
+          summaries.reduce(
+            (sum, item) =>
+              sum + (num(item.income) > 0 ? num(item.income) - baseline : 0),
+            0
+          )
+        )
+      )
+    : 0;
+  return { baseline, months: values.length, excess, balance };
+}
+
+export interface SmoothingEnvelope {
+  /** Ce qui reste dans l'enveloppe pour les mois creux. */
+  balance: number;
+  saved: number;
+  used: number;
+  /** Déjà alimentée ce mois-ci. */
+  savedThisMonth: number;
+  /** Déjà reprise ce mois-ci pour un mois creux. */
+  usedThisMonth: number;
+}
+
+/**
+ * Enveloppe de lissage : un vrai compartiment d'épargne, alimenté les bons mois
+ * et repris les mois creux. Il fait partie du pot, mais il est fléché.
+ */
+export function smoothingEnvelope(
+  movements: SavingsMovement[],
+  now = new Date()
+): SmoothingEnvelope {
+  const monthKey = currentMonthKey(now);
+  let saved = 0;
+  let used = 0;
+  let savedThisMonth = 0;
+  let usedThisMonth = 0;
+  for (const movement of movements) {
+    if (movement.target_kind !== 'smoothing') continue;
+    const amount = num(movement.amount);
+    if (movement.kind === 'withdraw') {
+      used += amount;
+      if (movement.occurred_on.slice(0, 7) === monthKey) usedThisMonth += amount;
+      continue;
+    }
+    saved += amount;
+    if (movement.occurred_on.slice(0, 7) === monthKey) savedThisMonth += amount;
+  }
+  return {
+    balance: round2(Math.max(0, saved - used)),
+    saved: round2(saved),
+    used: round2(used),
+    savedThisMonth: round2(savedThisMonth),
+    usedThisMonth: round2(usedThisMonth),
+  };
+}
+
+export const previousMonthKey = (key: string): string => {
+  const [year, month] = key.split('-').map(Number);
+  const date = new Date(year, month - 2, 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+};
+
+export interface ClosureSeries {
+  /** Mois clos, du plus ancien au plus récent. */
+  months: string[];
+  /** Mois consécutifs clos d'affilée jusqu'au dernier. */
+  streak: number;
+  lastMonth: string | null;
+  /** Dernier mois complet qui attend encore son rituel de clôture. */
+  pendingMonth: string | null;
+}
+
+/**
+ * Série des clôtures : un mois clos une fois ne bouge plus, et la série ne
+ * compte que les mois qui se suivent sans trou.
+ */
+export function monthClosureSeries(
+  closures: Pick<MonthClosure, 'month_key'>[],
+  now = new Date()
+): ClosureSeries {
+  const months = [...new Set(closures.map((closure) => closure.month_key))].sort();
+  const closed = new Set(months);
+  const lastMonth = months.length > 0 ? months[months.length - 1] : null;
+  let streak = 0;
+  if (lastMonth) {
+    let cursor = lastMonth;
+    while (closed.has(cursor)) {
+      streak += 1;
+      cursor = previousMonthKey(cursor);
+    }
+  }
+  const latestComplete = previousMonthKey(currentMonthKey(now));
+  return {
+    months,
+    streak,
+    lastMonth,
+    pendingMonth: closed.has(latestComplete) ? null : latestComplete,
+  };
+}
+
 export const monthLabel = (key: string): string => {
   const [year, month] = key.split('-').map(Number);
   return new Date(year, month - 1, 1)
@@ -646,7 +901,8 @@ export function coachMessage(
   revenue: number,
   needs: number,
   rate: number,
-  goalPct = 20
+  goalPct = 20,
+  provisional = false
 ): CoachMessage {
   if (revenue > 0 && needs > revenue) {
     return {
@@ -683,9 +939,17 @@ export function coachMessage(
       body: `Tu es à ${Math.round(rate * 100)} %. Chaque point gagné rapproche ta liberté. Continue sur cette lancée.`,
     };
   }
+  // Mois en cours : la projection peut encore bouger, on ne félicite pas.
+  if (provisional) {
+    return {
+      tone: 'neutral',
+      title: 'Objectif en bonne voie · provisoire',
+      body: `Tu es à ${Math.round(rate * 100)} % sur les chiffres saisis pour l'instant. Le mois n'est pas fini : le verdict tombera à la clôture, une fois tout payé.`,
+    };
+  }
   return {
     tone: 'positive',
     title: 'Objectif atteint, bravo',
-    body: "Ton taux d'épargne dépasse ton objectif. Oriente cette épargne vers des assets pour qu'elle travaille pour toi.",
+    body: "Ton taux d'épargne dépasse ton objectif sur un mois clos. Oriente cette épargne vers des assets pour qu'elle travaille pour toi.",
   };
 }
