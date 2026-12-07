@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, Compass, Download, LogOut, Trash2, UserRound } from 'lucide-react';
+import { Bell, Compass, Download, EyeOff, LogOut, Trash2, UserRound } from 'lucide-react';
 import { useTour } from '../components/AppShell';
 import { useAuth } from '../lib/auth';
 import {
@@ -15,6 +15,7 @@ import { pushConfigured, subscribeToPush } from '../lib/push';
 import { Alert, FieldError, ProgressBar, SectionTitle, Sheet, Toggle, cn } from '../components/ui';
 import { currencyLabel, formatAmount, formatDate, formatMoney } from '../lib/format';
 import { num, recurringNeedMonthly } from '../lib/calc';
+import { usePrivacy } from '../lib/privacy';
 import type { NeedsBreakdown } from '../lib/types';
 
 const CURRENCIES = ['XAF', 'XOF', 'EUR', 'USD', 'NGN', 'MAD'];
@@ -28,6 +29,7 @@ export default function Settings() {
   const savePush = useSavePushSubscription(userId);
   const deleteAccount = useDeleteAccount();
   const { start: startTour } = useTour();
+  const { hidden: hideAmounts, setHidden: setHideAmounts } = usePrivacy();
   const navigate = useNavigate();
 
   const [firstName, setFirstName] = useState('');
@@ -537,6 +539,26 @@ export default function Settings() {
         <button type="button" className="btn btn-secondary mt-4" onClick={() => startTour()}>
           <Compass size={15} strokeWidth={1.75} /> Revoir la visite guidée
         </button>
+      </section>
+
+      <section className="card p-5 sm:p-6">
+        <SectionTitle>
+          <span className="inline-flex items-center gap-2">
+            <EyeOff size={18} strokeWidth={1.75} /> Confidentialité
+          </span>
+        </SectionTitle>
+        <div className="divide-y divide-line">
+          <Toggle
+            label="Masquer les montants"
+            description="Affiche des points à la place des sommes : pratique pour montrer l'app sans dévoiler tes revenus, ton épargne ou tes dettes."
+            checked={hideAmounts}
+            onChange={setHideAmounts}
+          />
+        </div>
+        <p className="mt-2 text-[12px] leading-relaxed text-mist">
+          Le réglage reste sur cet appareil. Le bouton en forme d'œil dans l'en-tête permet de
+          basculer à tout moment, même en pleine démonstration.
+        </p>
       </section>
 
       <section className="card p-5 sm:p-6">

@@ -1,3 +1,8 @@
+import { amountsHidden } from './privacy';
+
+// Ce que l'on affiche à la place d'un montant quand la confidentialité est active.
+export const MASKED_AMOUNT = '•••';
+
 const CURRENCY_LABEL: Record<string, string> = {
   XAF: 'FCFA',
   XOF: 'FCFA',
@@ -19,6 +24,7 @@ export const currencyLabel = (currency = 'XAF'): string =>
   CURRENCY_LABEL[currency] ?? currency;
 
 export function formatAmount(amount: number, currency = 'XAF'): string {
+  if (amountsHidden()) return MASKED_AMOUNT;
   const fractionDigits = ZERO_DECIMAL.has(currency) ? 0 : 2;
   return new Intl.NumberFormat('fr-FR', {
     minimumFractionDigits: 0,
@@ -32,6 +38,7 @@ export function formatMoney(amount: number, currency = 'XAF'): string {
 
 export function formatCompact(amount: number, currency = 'XAF'): string {
   const label = currencyLabel(currency);
+  if (amountsHidden()) return `${MASKED_AMOUNT} ${label}`;
   const abs = Math.abs(amount);
   if (abs >= 1_000_000_000) return `${(amount / 1_000_000_000).toFixed(1).replace('.0', '')} Md ${label}`;
   if (abs >= 1_000_000) return `${(amount / 1_000_000).toFixed(1).replace('.0', '')} M ${label}`;

@@ -12,6 +12,8 @@ import {
   Award,
   BookOpen,
   Compass,
+  Eye,
+  EyeOff,
   House,
   Moon,
   PiggyBank,
@@ -29,6 +31,7 @@ import { useMaintenance, useOnlineStatus, useSaveProfile, useWorkspace } from '.
 import { initials } from '../lib/format';
 import { gameStatsForWorkspace } from '../lib/game';
 import { useTheme } from '../lib/theme';
+import { usePrivacy } from '../lib/privacy';
 import { TransactionSheet } from './TransactionSheet';
 import { Tour } from './Tour';
 import { TOUR_STEPS } from '../lib/tourSteps';
@@ -91,6 +94,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
   const saveProfile = useSaveProfile(userId);
   const { theme, toggle: toggleTheme } = useTheme();
+  const { hidden: hideAmounts, toggle: toggleAmounts } = usePrivacy();
   const game = useMemo(
     () => (workspace ? gameStatsForWorkspace(workspace) : null),
     [workspace]
@@ -175,6 +179,27 @@ export function AppShell({ children }: { children: ReactNode }) {
               ) : null}
               <button
                 type="button"
+                onClick={toggleAmounts}
+                aria-pressed={hideAmounts}
+                className={cn(
+                  'flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-veil hover:text-snow',
+                  hideAmounts ? 'text-accent-text' : 'text-mist'
+                )}
+                aria-label={hideAmounts ? 'Afficher les montants' : 'Masquer les montants'}
+                title={
+                  hideAmounts
+                    ? 'Montants masqués — afficher les montants'
+                    : 'Masquer les montants pour montrer l’app'
+                }
+              >
+                {hideAmounts ? (
+                  <EyeOff size={18} strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Eye size={18} strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={toggleTheme}
                 className="flex h-11 w-11 items-center justify-center rounded-full text-mist transition-colors hover:bg-veil hover:text-snow"
                 aria-label={theme === 'light' ? 'Passer en mode nuit' : 'Passer en mode jour'}
@@ -234,7 +259,13 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         ) : null}
 
-        <main id="contenu" className="container-app flex-1 pb-28 pt-5 md:pt-7 lg:pb-14">
+        {/* La clé force le rendu des montants à suivre le basculement : les
+            pages remontent mais les données restent en cache. */}
+        <main
+          key={hideAmounts ? 'amounts-hidden' : 'amounts-shown'}
+          id="contenu"
+          className="container-app flex-1 pb-28 pt-5 md:pt-7 lg:pb-14"
+        >
           {children}
         </main>
 

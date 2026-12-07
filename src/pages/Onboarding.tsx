@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { Logo, FieldError, cn } from '../components/ui';
 import { useAuth } from '../lib/auth';
 import { useSaveProfile } from '../lib/queries';
-import { currencyLabel, formatMoney } from '../lib/format';
+import { currencyLabel, formatAmount, formatMoney } from '../lib/format';
 import { needsBreakdownTotal, recurringNeedMonthly, savings, savingsRate } from '../lib/calc';
 import type { NeedBasis, NeedsBreakdown, Profile } from '../lib/types';
 
@@ -625,9 +625,7 @@ export default function Onboarding({ profile }: { profile?: Profile }) {
                 <div className="mt-4 rounded-3xl bg-accent p-5 text-ink">
                   <p className="text-[13px] font-medium text-ink/70">Ton épargne estimée</p>
                   <p className="num mt-1 text-[34px] font-semibold leading-none">
-                    {new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(
-                      estimate.amount
-                    )}{' '}
+                    {formatAmount(estimate.amount, currency)}{' '}
                     <span className="text-[15px] font-medium text-ink/70">
                       {currencyLabel(currency)} / mois
                     </span>
