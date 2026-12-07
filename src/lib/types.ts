@@ -114,6 +114,8 @@ export interface Debt {
   interest_rate: number | null;
   due_date: string | null;
   created_at: string;
+  /** Une dette soldée est archivée : elle quitte la liste active. */
+  archived?: boolean;
 }
 
 /** Mouvement d'épargne : versement (`set_aside`) ou reprise (`withdraw`). */

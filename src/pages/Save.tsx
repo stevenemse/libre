@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  CheckCircle2,
   CreditCard,
   Pencil,
   Plus,
@@ -385,7 +386,9 @@ export default function Save() {
   const incomeForRatio =
     derived.selected.income > 0 ? derived.selected.income : num(data.profile.avg_income);
   const debtRatio = debtToIncomeRatio(derived.debtMonthly, incomeForRatio);
-  const orderedDebts = debtPayoffOrder(data.debts, payoffStrategy);
+  const activeDebts = data.debts.filter((debt) => !debt.archived);
+  const archivedDebts = data.debts.filter((debt) => debt.archived);
+  const orderedDebts = debtPayoffOrder(activeDebts, payoffStrategy);
   const cashflow = monthlyCashflow(
     derived.selected.income,
     derived.selected.spent,
@@ -1045,8 +1048,14 @@ export default function Save() {
               </div>
             ) : null}
 
-            <ul className="grid gap-3 sm:grid-cols-2">
-              {data.debts.map((debt) => {
+            {activeDebts.length === 0 ? (
+              <p className="card p-4 text-[13px] leading-relaxed text-mist">
+                Toutes tes dettes sont soldées. Elles sont archivées plus bas, avec leur
+                historique.
+              </p>
+            ) : (
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {activeDebts.map((debt) => {
                 const owedByMe = debt.direction === 'owed_by_me';
                 const boss = bossById.get(debt.id);
                 return (
@@ -1180,7 +1189,51 @@ export default function Save() {
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+            )}
+
+            {archivedDebts.length > 0 ? (
+              <div className="card mt-3 p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="label">Dettes soldées</p>
+                  <span className="text-[12px] text-mist">
+                    {archivedDebts.length} archivée{archivedDebts.length > 1 ? 's' : ''}
+                  </span>
+                </div>
+                <ul className="mt-3 space-y-2">
+                  {archivedDebts.map((debt) => (
+                    <li key={debt.id} className="flex items-center gap-3 text-[13px]">
+                      <CheckCircle2
+                        size={16}
+                        strokeWidth={2}
+                        className="shrink-0 text-accent-text"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">{debt.title}</span>
+                      <span className="shrink-0 text-[12px] font-medium text-accent-text">
+                        Soldée
+                      </span>
+                      <button
+                        type="button"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-coral/10 hover:text-coral-text"
+                        onClick={() => {
+                          if (window.confirm(`Supprimer « ${debt.title} » de l'historique ?`)) {
+                            deleteDebt.mutate(debt.id);
+                          }
+                        }}
+                        aria-label={`Supprimer ${debt.title}`}
+                      >
+                        <Trash2 size={15} strokeWidth={1.75} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-[12px] leading-relaxed text-mist">
+                  Une dette remboursée quitte la liste active et reste ici avec son historique de
+                  remboursements : elle ne pèse plus sur ta marge ni sur tes besoins du mois.
+                </p>
+              </div>
+            ) : null}
 
             <div className="card mt-3 p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1364,7 +1417,10 @@ export default function Save() {
             >
               <option value="">Aucune — épargne classique</option>
               {data.debts
-                .filter((debt) => debt.direction === 'owed_by_me' && num(debt.balance) > 0)
+                .filter(
+                  (debt) =>
+                    debt.direction === 'owed_by_me' && !debt.archived && num(debt.balance) > 0
+                )
                 .map((debt) => (
                   <option key={debt.id} value={debt.id}>
                     {debt.title}
